@@ -1,0 +1,6 @@
+{
+  "name": "WaypointGroup: Google Maps Saved Places Group Trip Planner",
+  "description": "Plan optimal group trips from your Google Maps saved places with smart day clustering, group member preferences, voting, and interactive Google Maps routes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
