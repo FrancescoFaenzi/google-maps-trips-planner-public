@@ -21,19 +21,21 @@ import {
   filterPlacesByArea,
 } from '../utils/spatialClusters';
 import {
+  applyFixedStopToItineraries,
   applyGroupPreferencesToConfig,
   calculateDistanceMeters,
   hasCustomDayOverride,
   optimizeSingleDay,
 } from '../utils/tripOptimizer';
-import { recalculateDayTimes } from '../utils/optimizer/manualOperations';
 import {
+  FixedStopOptimizeScope,
   detectFixedStopOverlap,
   getFixedStopEndTime,
   getFixedStopsForDate,
   removeFixedStop,
   upsertFixedStop,
 } from '../utils/fixedStops';
+import { recalculateDayTimes } from '../utils/optimizer/manualOperations';
 import {
   applyAnchorLocationPatch,
   createInitialTripConfig,
@@ -487,7 +489,10 @@ export function useWorkspaceActions({
   const handleUpsertFixedStop = useCallback(
     (
       booking: FixedStopBooking,
-      options?: { preserveCurrentDayLayout?: boolean }
+      options?: {
+        preserveCurrentDayLayout?: boolean;
+        optimizeScope?: FixedStopOptimizeScope;
+      }
     ): boolean => {
       const currentCfg = tripConfigRef.current;
       const conflict = detectFixedStopOverlap(currentCfg.fixedStops, booking);
@@ -521,74 +526,32 @@ export function useWorkspaceActions({
       const currentItins = itinerariesRef.current;
       const targetDayIdx = currentItins.findIndex((d) => d.dateIso === booking.dateIso);
 
-      // Remove any duplicate active occurrence of this place on OTHER days
-      let workingItins = currentItins.map((day, idx) => {
-        if (idx === targetDayIdx) return day;
-        const hasActiveOnOtherDay = day.stops.some(
-          (s) =>
-            !s.removedState &&
-            !s.anchorKind &&
-            (s.placeId === booking.placeId || s.place.id === booking.placeId)
-        );
-        if (!hasActiveOnOtherDay) return day;
-        const cleanedStops = day.stops.filter(
-          (s) =>
-            s.anchorKind ||
-            s.removedState ||
-            (s.placeId !== booking.placeId && s.place.id !== booking.placeId)
-        );
-        return recalculateDayTimes({ ...day, stops: cleanedStops }, nextConfig);
+      const effectiveScope: FixedStopOptimizeScope =
+        options?.optimizeScope ??
+        (options?.preserveCurrentDayLayout ? 'none' : 'target_only');
+
+      const currentArea = filterPlacesByArea(
+        allPlacesRef.current,
+        nextConfig.destinationCenter,
+        nextConfig.destinationBounds,
+        nextConfig.areaType || 'city',
+        nextConfig.customPolygon
+      );
+      const allPlacesIncludingTarget = currentArea.some((p) => p.id === booking.placeId)
+        ? currentArea
+        : [
+            ...currentArea,
+            ...allPlacesRef.current.filter((p) => p.id === booking.placeId),
+          ];
+
+      const workingItins = applyFixedStopToItineraries({
+        places: allPlacesIncludingTarget,
+        members: membersRef.current,
+        config: nextConfig,
+        currentItineraries: currentItins,
+        booking,
+        optimizeScope: effectiveScope,
       });
-
-      if (targetDayIdx >= 0) {
-        const targetDay = workingItins[targetDayIdx];
-        const existingStopIdx = targetDay.stops.findIndex(
-          (s) =>
-            !s.removedState &&
-            !s.anchorKind &&
-            (s.placeId === booking.placeId || s.place.id === booking.placeId)
-        );
-
-        if (options?.preserveCurrentDayLayout && existingStopIdx >= 0) {
-          const updatedStops = targetDay.stops.map((s, idx) =>
-            idx === existingStopIdx
-              ? {
-                  ...s,
-                  durationMinutes: booking.durationMinutes,
-                  arrivalTime: booking.startTime,
-                  departureTime: getFixedStopEndTime(booking),
-                  fixedBooking: booking,
-                }
-              : s
-          );
-          workingItins = workingItins.map((d, idx) =>
-            idx === targetDayIdx
-              ? recalculateDayTimes({ ...d, stops: updatedStops }, nextConfig)
-              : d
-          );
-        } else {
-          const currentArea = filterPlacesByArea(
-            allPlacesRef.current,
-            nextConfig.destinationCenter,
-            nextConfig.destinationBounds,
-            nextConfig.areaType || 'city',
-            nextConfig.customPolygon
-          );
-          const allPlacesIncludingTarget = currentArea.some((p) => p.id === booking.placeId)
-            ? currentArea
-            : [
-                ...currentArea,
-                ...allPlacesRef.current.filter((p) => p.id === booking.placeId),
-              ];
-          workingItins = optimizeSingleDay(
-            allPlacesIncludingTarget,
-            membersRef.current,
-            nextConfig,
-            workingItins,
-            targetDayIdx
-          );
-        }
-      }
 
       itinerarySnapshotLockedRef.current = true;
       itinerariesRef.current = workingItins;
@@ -598,17 +561,25 @@ export function useWorkspaceActions({
       const endTime = getFixedStopEndTime(booking);
       if (targetDayIdx >= 0) {
         const dayNum = workingItins[targetDayIdx].dayNumber;
+        const optSuffix =
+          effectiveScope === 'both'
+            ? tx(' Entrambi i giorni ottimizzati.', ' Both days optimized.')
+            : effectiveScope === 'source_only'
+            ? tx(' Giorno di origine ottimizzato.', ' Source day optimized.')
+            : effectiveScope === 'none'
+            ? tx(' Ordine delle altre tappe invariato.', ' Other stops order preserved.')
+            : tx(' Giorno ottimizzato attorno alla tappa.', ' Day optimized around stop.');
         showQuickToast(
           tx(
-            `«${booking.placeSnapshot.title}» fissata in G${dayNum} (${booking.startTime}–${endTime}). Resterà bloccata anche dopo le ottimizzazioni.`,
-            `"${booking.placeSnapshot.title}" locked on D${dayNum} (${booking.startTime}–${endTime}). It will stay pinned through optimizations.`
+            `«${booking.placeSnapshot.title}» fissata in G${dayNum} (${booking.startTime}–${endTime}).${optSuffix}`,
+            `"${booking.placeSnapshot.title}" locked on D${dayNum} (${booking.startTime}–${endTime}).${optSuffix}`
           )
         );
       } else {
         showQuickToast(
           tx(
-            `«${booking.placeSnapshot.title}» prenotata per il ${booking.dateIso} (${booking.startTime}–${endTime}). Fuori dalle date attuali del viaggio.`,
-            `"${booking.placeSnapshot.title}" booked for ${booking.dateIso} (${booking.startTime}–${endTime}). Outside current trip dates.`
+            `«${booking.placeSnapshot.title}» fissata per il ${booking.dateIso} (${booking.startTime}–${endTime}). Fuori dalle date attuali del viaggio.`,
+            `"${booking.placeSnapshot.title}" locked for ${booking.dateIso} (${booking.startTime}–${endTime}). Outside current trip dates.`
           )
         );
       }

@@ -6,12 +6,14 @@ import {
   Lock,
   Minus,
   Plus,
+  Sparkles,
   Ticket,
   Unlock,
   X,
 } from 'lucide-react';
 import { FixedStopBooking, SavedPlace } from '../types/trip';
 import {
+  FixedStopOptimizeScope,
   clampFixedDuration,
   detectFixedStopOverlap,
   getFixedStopEndTime,
@@ -26,10 +28,18 @@ export interface FixedStopTripDayOption {
   label: string;
 }
 
+export interface FixedStopCurrentSlotInfo {
+  dayNumber: number;
+  dateIso: string;
+  arrivalTime: string;
+  departureTime: string;
+}
+
 interface FixedStopModalProps {
   isOpen: boolean;
   place: SavedPlace | null;
   existingBooking?: FixedStopBooking;
+  currentScheduledSlot?: FixedStopCurrentSlotInfo | null;
   initialDateIso?: string;
   initialStartTime?: string;
   initialDurationMinutes?: number;
@@ -37,7 +47,7 @@ interface FixedStopModalProps {
   tripStartDate: string;
   tripEndDate: string;
   allFixedStops: FixedStopBooking[];
-  onSave: (booking: FixedStopBooking) => void;
+  onSave: (booking: FixedStopBooking, optimizeScope: FixedStopOptimizeScope) => void;
   onUnlock?: (placeId: string) => void;
   onClose: () => void;
 }
@@ -48,6 +58,7 @@ export const FixedStopModal: React.FC<FixedStopModalProps> = ({
   isOpen,
   place,
   existingBooking,
+  currentScheduledSlot,
   initialDateIso,
   initialStartTime,
   initialDurationMinutes,
@@ -64,12 +75,16 @@ export const FixedStopModal: React.FC<FixedStopModalProps> = ({
   const defaultDate =
     existingBooking?.dateIso ||
     (initialDateIso && isValidDateIso(initialDateIso) ? initialDateIso : undefined) ||
+    currentScheduledSlot?.dateIso ||
     tripDates[0]?.dateIso ||
     tripStartDate;
 
   const defaultStartTime =
     existingBooking?.startTime ||
-    (initialStartTime && isValidHHMM(initialStartTime) ? initialStartTime : '10:00');
+    (initialStartTime && isValidHHMM(initialStartTime) ? initialStartTime : undefined) ||
+    (currentScheduledSlot && isValidHHMM(currentScheduledSlot.arrivalTime)
+      ? currentScheduledSlot.arrivalTime
+      : '10:00');
 
   const defaultDuration = clampFixedDuration(
     existingBooking?.durationMinutes ?? initialDurationMinutes ?? 60
@@ -79,6 +94,16 @@ export const FixedStopModal: React.FC<FixedStopModalProps> = ({
   const [startTime, setStartTime] = useState<string>(defaultStartTime);
   const [durationMinutes, setDurationMinutes] = useState<number>(defaultDuration);
   const [bookingNote, setBookingNote] = useState<string>(existingBooking?.bookingNote || '');
+  const [optimizeScope, setOptimizeScope] = useState<FixedStopOptimizeScope>('target_only');
+
+  const selectedTripDay = useMemo(
+    () => tripDates.find((d) => d.dateIso === dateIso) || null,
+    [tripDates, dateIso]
+  );
+
+  const isMovingAcrossDays = Boolean(
+    currentScheduledSlot && isValidDateIso(dateIso) && currentScheduledSlot.dateIso !== dateIso
+  );
 
   useEffect(() => {
     if (!isOpen || !place) return;
@@ -86,7 +111,28 @@ export const FixedStopModal: React.FC<FixedStopModalProps> = ({
     setStartTime(defaultStartTime);
     setDurationMinutes(defaultDuration);
     setBookingNote(existingBooking?.bookingNote || '');
-  }, [isOpen, place?.id, defaultDate, defaultStartTime, defaultDuration, existingBooking?.bookingNote]);
+  }, [
+    isOpen,
+    place?.id,
+    defaultDate,
+    defaultStartTime,
+    defaultDuration,
+    existingBooking?.bookingNote,
+  ]);
+
+  // Keep default optimization choice aligned with single-day vs cross-day context
+  useEffect(() => {
+    if (!isOpen) return;
+    if (isMovingAcrossDays && selectedTripDay) {
+      setOptimizeScope('both');
+    } else if (isMovingAcrossDays && !selectedTripDay) {
+      setOptimizeScope('source_only');
+    } else if (selectedTripDay) {
+      setOptimizeScope('target_only');
+    } else {
+      setOptimizeScope('none');
+    }
+  }, [isOpen, isMovingAcrossDays, Boolean(selectedTripDay)]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -125,6 +171,116 @@ export const FixedStopModal: React.FC<FixedStopModalProps> = ({
   const canSubmit =
     Boolean(place) && isValidDateIso(dateIso) && isValidHHMM(startTime) && !conflict;
 
+  const optimizationOptions = useMemo(() => {
+    const srcNum = currentScheduledSlot?.dayNumber;
+    const dstNum = selectedTripDay?.dayNumber;
+
+    if (isMovingAcrossDays && srcNum && dstNum) {
+      return [
+        {
+          value: 'both' as FixedStopOptimizeScope,
+          label: tx(
+            `Ottimizza entrambi i giorni (G${srcNum} e G${dstNum})`,
+            `Optimize both days (D${srcNum} and D${dstNum})`
+          ),
+          hint: tx(
+            'Ricalcola il percorso migliore sia sul giorno lasciato sia sul nuovo giorno',
+            'Re-optimizes routes on both the previous day and the new day'
+          ),
+        },
+        {
+          value: 'target_only' as FixedStopOptimizeScope,
+          label: tx(
+            `Ottimizza solo il giorno di destinazione (G${dstNum})`,
+            `Optimize destination day only (D${dstNum})`
+          ),
+          hint: tx(
+            `Mantiene l'ordine attuale in G${srcNum} e ottimizza G${dstNum} attorno a questa tappa`,
+            `Keeps current order on D${srcNum} and optimizes D${dstNum} around this stop`
+          ),
+        },
+        {
+          value: 'source_only' as FixedStopOptimizeScope,
+          label: tx(
+            `Ottimizza solo il giorno di origine (G${srcNum})`,
+            `Optimize source day only (D${srcNum})`
+          ),
+          hint: tx(
+            `Ottimizza G${srcNum} dopo la rimozione e inserisce la tappa in G${dstNum} senza riordinare le altre`,
+            `Optimizes D${srcNum} after removal and inserts into D${dstNum} without reordering other stops`
+          ),
+        },
+        {
+          value: 'none' as FixedStopOptimizeScope,
+          label: tx(
+            'Non ottimizzare nessun giorno (sposta e fissa soltanto)',
+            'Do not optimize either day (move and lock only)'
+          ),
+          hint: tx(
+            'Sposta la tappa al giorno e ora scelti lasciando invariato l’ordine delle altre tappe',
+            'Moves the stop to the chosen day/time while keeping all other stops in their current order'
+          ),
+        },
+      ];
+    }
+
+    if (isMovingAcrossDays && srcNum && !dstNum) {
+      return [
+        {
+          value: 'source_only' as FixedStopOptimizeScope,
+          label: tx(
+            `Ottimizza il giorno di origine (G${srcNum})`,
+            `Optimize source day (D${srcNum})`
+          ),
+          hint: tx(
+            'Riottimizza il giorno da cui la tappa viene spostata',
+            'Re-optimizes the day this stop is moving away from'
+          ),
+        },
+        {
+          value: 'none' as FixedStopOptimizeScope,
+          label: tx(
+            `Non ottimizzare il giorno di origine (G${srcNum})`,
+            `Do not optimize source day (D${srcNum})`
+          ),
+          hint: tx(
+            'Rimuove la tappa lasciando invariato l’ordine delle altre tappe',
+            'Removes the stop while keeping the remaining stops in their current order'
+          ),
+        },
+      ];
+    }
+
+    if (dstNum) {
+      return [
+        {
+          value: 'target_only' as FixedStopOptimizeScope,
+          label: tx(
+            `Ottimizza il resto del Giorno ${dstNum}`,
+            `Optimize the rest of Day ${dstNum}`
+          ),
+          hint: tx(
+            'Adatta il resto della giornata attorno a questo orario fisso',
+            'Adapts the rest of the day around this locked time slot'
+          ),
+        },
+        {
+          value: 'none' as FixedStopOptimizeScope,
+          label: tx(
+            `Non ottimizzare il resto del Giorno ${dstNum}`,
+            `Do not optimize the rest of Day ${dstNum}`
+          ),
+          hint: tx(
+            'Fissa l’orario mantenendo l’ordine attuale delle altre tappe',
+            'Locks this time while keeping the current order of other stops'
+          ),
+        },
+      ];
+    }
+
+    return [];
+  }, [currentScheduledSlot?.dayNumber, selectedTripDay?.dayNumber, isMovingAcrossDays, tx]);
+
   if (!isOpen || !place) return null;
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -140,12 +296,12 @@ export const FixedStopModal: React.FC<FixedStopModalProps> = ({
       lockedAt: existingBooking?.lockedAt || new Date().toISOString(),
       placeSnapshot: { ...place },
     };
-    onSave(nextBooking);
+    onSave(nextBooking, optimizeScope);
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-[2px] p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-[2px] p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="fixed-stop-modal-title"
@@ -153,7 +309,7 @@ export const FixedStopModal: React.FC<FixedStopModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
+      <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden my-auto">
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3">
           <div className="min-w-0">
@@ -161,8 +317,8 @@ export const FixedStopModal: React.FC<FixedStopModalProps> = ({
               <Lock className="w-3.5 h-3.5 shrink-0" />
               <span>
                 {existingBooking
-                  ? tx('Modifica tappa prenotata / fissata', 'Edit booked / fixed stop')
-                  : tx('Fissa tappa prenotata in calendario', 'Lock booked stop on calendar')}
+                  ? tx('Modifica tappa fissata', 'Edit locked stop')
+                  : tx('Fissa tappa', 'Lock stop')}
               </span>
             </div>
             <h3
@@ -171,9 +327,20 @@ export const FixedStopModal: React.FC<FixedStopModalProps> = ({
             >
               {place.title}
             </h3>
-            {place.address && (
-              <p className="text-xs text-slate-500 truncate mt-0.5">{place.address}</p>
-            )}
+            <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5 flex-wrap">
+              {place.address && <span className="truncate max-w-[260px]">{place.address}</span>}
+              {currentScheduledSlot && (
+                <>
+                  {place.address && <span aria-hidden="true">·</span>}
+                  <span className="font-mono font-semibold text-slate-700 tabular-nums whitespace-nowrap">
+                    {tx(
+                      `Attualmente in G${currentScheduledSlot.dayNumber} (${currentScheduledSlot.arrivalTime})`,
+                      `Currently on D${currentScheduledSlot.dayNumber} (${currentScheduledSlot.arrivalTime})`
+                    )}
+                  </span>
+                </>
+              )}
+            </div>
           </div>
           <button
             type="button"
@@ -185,16 +352,16 @@ export const FixedStopModal: React.FC<FixedStopModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+        <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
           {/* Calendar Date Selection */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <label
                 htmlFor="fixed-stop-date"
                 className="text-xs font-bold text-slate-700 flex items-center gap-1.5"
               >
                 <CalendarDays className="w-3.5 h-3.5 text-slate-500" />
-                <span>{tx('Data di calendario reale', 'Real calendar date')}</span>
+                <span>{tx('Giorno e data reale', 'Day & real calendar date')}</span>
               </label>
               <span className="text-[11px] text-slate-500">
                 {tx(
@@ -208,6 +375,7 @@ export const FixedStopModal: React.FC<FixedStopModalProps> = ({
               <div className="flex items-center gap-1.5 flex-wrap">
                 {tripDates.map((d) => {
                   const selected = dateIso === d.dateIso;
+                  const isCurrentDay = currentScheduledSlot?.dateIso === d.dateIso;
                   return (
                     <button
                       key={d.dateIso}
@@ -216,6 +384,8 @@ export const FixedStopModal: React.FC<FixedStopModalProps> = ({
                       className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
                         selected
                           ? 'bg-slate-900 text-white border-slate-900'
+                          : isCurrentDay
+                          ? 'bg-indigo-50 text-indigo-900 border-indigo-200 hover:border-indigo-300'
                           : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50 hover:border-slate-300'
                       }`}
                     >
@@ -242,8 +412,8 @@ export const FixedStopModal: React.FC<FixedStopModalProps> = ({
             {isDateOutsideTrip && (
               <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 leading-snug">
                 {tx(
-                  `Questa data è fuori dall'intervallo attuale del viaggio (${tripStartDate} – ${tripEndDate}): la prenotazione verrà salvata e comparirà nell'avviso in Itinerario.`,
-                  `This date is outside the current trip range (${tripStartDate} – ${tripEndDate}): the booking will be saved and shown in the Itinerary notice.`
+                  `Questa data è fuori dall'intervallo attuale del viaggio (${tripStartDate} – ${tripEndDate}): la tappa fissata verrà salvata e comparirà nell'avviso in Itinerario.`,
+                  `This date is outside the current trip range (${tripStartDate} – ${tripEndDate}): the locked stop will be saved and shown in the Itinerary notice.`
                 )}
               </p>
             )}
@@ -277,7 +447,7 @@ export const FixedStopModal: React.FC<FixedStopModalProps> = ({
 
             <div className="space-y-1.5">
               <span className="text-xs font-bold text-slate-700 block">
-                {tx('Durata della tappa', 'Stop duration')}
+                {tx('Durata della visita', 'Visit duration')}
               </span>
               <div className="flex items-center justify-between h-9 px-2 bg-slate-50 border border-slate-200 rounded-lg">
                 <button
@@ -320,6 +490,56 @@ export const FixedStopModal: React.FC<FixedStopModalProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Selective Day Optimization Choice */}
+          {optimizationOptions.length > 0 && (
+            <fieldset className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+              <legend className="px-1 text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                <span>
+                  {isMovingAcrossDays && currentScheduledSlot && selectedTripDay
+                    ? tx(
+                        `Spostamento da G${currentScheduledSlot.dayNumber} a G${selectedTripDay.dayNumber} · Ottimizzazione`,
+                        `Moving from D${currentScheduledSlot.dayNumber} to D${selectedTripDay.dayNumber} · Optimization`
+                      )
+                    : tx('Ottimizzazione del resto della giornata', 'Rest-of-day optimization')}
+                </span>
+              </legend>
+
+              <div className="space-y-1.5">
+                {optimizationOptions.map((opt) => {
+                  const checked = optimizeScope === opt.value;
+                  return (
+                    <label
+                      key={opt.value}
+                      className={`flex items-start gap-2.5 rounded-lg border px-2.5 py-2 cursor-pointer transition-colors ${
+                        checked
+                          ? 'bg-white border-indigo-400 text-slate-900 shadow-2xs'
+                          : 'bg-white/60 border-slate-200/80 text-slate-700 hover:bg-white hover:border-slate-300'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="fixed-stop-optimize-scope"
+                        value={opt.value}
+                        checked={checked}
+                        onChange={() => setOptimizeScope(opt.value)}
+                        className="mt-0.5 accent-indigo-600 cursor-pointer shrink-0"
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-xs font-semibold leading-snug">
+                          {opt.label}
+                        </span>
+                        <span className="block text-[11px] text-slate-500 leading-snug mt-0.5">
+                          {opt.hint}
+                        </span>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </fieldset>
+          )}
 
           {/* Optional Booking Note / Ticket Code */}
           <div className="space-y-1.5">
@@ -393,7 +613,7 @@ export const FixedStopModal: React.FC<FixedStopModalProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold text-rose-700 bg-white hover:bg-rose-50 border border-rose-200 transition-colors cursor-pointer"
               >
                 <Unlock className="w-3.5 h-3.5" />
-                <span>{tx('Sblocca tappa', 'Unlock stop')}</span>
+                <span>{tx('Sblocca', 'Unlock')}</span>
               </button>
             ) : (
               <span />
@@ -414,9 +634,7 @@ export const FixedStopModal: React.FC<FixedStopModalProps> = ({
               >
                 <Lock className="w-3.5 h-3.5" />
                 <span>
-                  {existingBooking
-                    ? tx('Aggiorna prenotazione', 'Update booking')
-                    : tx('Salva e fissa tappa', 'Save & lock stop')}
+                  {existingBooking ? tx('Salva modifiche', 'Save changes') : tx('Fissa', 'Lock')}
                 </span>
               </button>
             </div>

@@ -303,8 +303,22 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
     placeId: string;
     nonce: number;
   } | null>(null);
+  const [jumpAfterForcedMove, setJumpAfterForcedMove] = useState<boolean>(true);
   const highlightTimerRef = useRef<number | null>(null);
   const lastHandledFocusNonceRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!pendingManualMove) return;
+    setJumpAfterForcedMove(true);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onDismissPendingManualMove();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [pendingManualMove, onDismissPendingManualMove]);
 
   const itinerarySearchResults = useMemo(
     () => searchItineraryStops(itineraries, itinerarySearchQuery).slice(0, 12),
@@ -1321,53 +1335,170 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
           {/* =================================================================
               4. TIMELINE OF STOPS (With Verified Opening Hours + Live Transit Lines)
           ================================================================== */}
-          {pendingManualMove && (
-            <div
-              role="alert"
-              className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3.5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-            >
-              <div className="flex items-start gap-3 min-w-0">
-                <div className="w-8 h-8 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center shrink-0 mt-0.5">
-                  <AlertTriangle className="w-4 h-4" />
-                </div>
-                <div className="min-w-0 text-xs leading-relaxed text-amber-950">
-                  <p className="font-bold text-sm text-amber-950">
-                    {pendingManualMove.kind === 'move_to_day'
-                      ? tx(
-                          `Spostamento al Giorno ${pendingManualMove.targetDayNumber} fuori orario`,
-                          `Move to Day ${pendingManualMove.targetDayNumber} falls outside opening hours`
-                        )
-                      : tx(
-                          'Spostamento manuale fuori orario di apertura',
-                          'Manual move falls outside opening hours'
+          {pendingManualMove && (() => {
+            const isCrossDayMove =
+              pendingManualMove.kind === 'move_to_day' &&
+              typeof pendingManualMove.targetDayNumber === 'number';
+            const destDayNumber = isCrossDayMove
+              ? pendingManualMove.targetDayNumber!
+              : pendingManualMove.sourceDayNumber;
+            const destDayObj = itineraries.find((d) => d.dayNumber === destDayNumber);
+            const destTimeRange =
+              pendingManualMove.targetArrivalTime && pendingManualMove.targetDepartureTime
+                ? `${pendingManualMove.targetArrivalTime}–${pendingManualMove.targetDepartureTime}`
+                : pendingManualMove.targetArrivalTime || null;
+
+            const handleConfirmForcedMove = () => {
+              const shouldJump = jumpAfterForcedMove && Boolean(pendingManualMove.placeId);
+              const targetDay = destDayNumber;
+              const targetPlaceId = pendingManualMove.placeId;
+              onConfirmPendingManualMove();
+              if (shouldJump) {
+                jumpToItineraryStop(targetDay, targetPlaceId);
+              }
+            };
+
+            return (
+              <div
+                className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-[2px] p-4"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="forced-move-modal-title"
+                onMouseDown={(e) => {
+                  if (e.target === e.currentTarget) onDismissPendingManualMove();
+                }}
+              >
+                <div className="w-full max-w-md rounded-2xl bg-white border border-amber-200 shadow-2xl overflow-hidden">
+                  <div className="px-5 py-4 bg-amber-50/80 border-b border-amber-200 flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0 mt-0.5">
+                        <AlertTriangle className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3
+                          id="forced-move-modal-title"
+                          className="text-sm font-bold text-amber-950 leading-snug"
+                        >
+                          {isCrossDayMove
+                            ? tx(
+                                `Spostamento al Giorno ${destDayNumber} fuori orario`,
+                                `Move to Day ${destDayNumber} falls outside opening hours`
+                              )
+                            : tx(
+                                'Spostamento manuale fuori orario di apertura',
+                                'Manual move falls outside opening hours'
+                              )}
+                        </h3>
+                        {destTimeRange && (
+                          <div className="mt-1 flex items-center gap-1.5 text-[11px] font-mono font-semibold text-amber-900 tabular-nums flex-wrap">
+                            <CalendarDays className="w-3 h-3 shrink-0" />
+                            <span>
+                              {tx(`Giorno ${destDayNumber}`, `Day ${destDayNumber}`)}
+                              {destDayObj
+                                ? ` · ${formatLocalizedDayLabel(destDayObj.dateIso, lang, destDayObj.date)}`
+                                : ''}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>{destTimeRange}</span>
+                          </div>
                         )}
-                  </p>
-                  <p className="mt-0.5 text-amber-900">
-                    {tx(
-                      `Spostando «${pendingManualMove.placeTitle}», la tappa «${pendingManualMove.violation.placeTitle}» (G${pendingManualMove.violationDayNumber}) cadrebbe alle ${pendingManualMove.violation.arrivalTime}–${pendingManualMove.violation.departureTime} (${localizeOpeningSummary(pendingManualMove.violation.summary, lang) || pendingManualMove.violation.summary}). Vuoi forzare comunque?`,
-                      `Moving "${pendingManualMove.placeTitle}" would put "${pendingManualMove.violation.placeTitle}" (D${pendingManualMove.violationDayNumber}) at ${pendingManualMove.violation.arrivalTime}–${pendingManualMove.violation.departureTime} (${localizeOpeningSummary(pendingManualMove.violation.summary, lang) || pendingManualMove.violation.summary}). Force anyway?`
-                    )}
-                  </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onDismissPendingManualMove}
+                      className="p-1.5 rounded-lg text-amber-700/70 hover:text-amber-950 hover:bg-amber-100/80 transition-colors cursor-pointer shrink-0"
+                      aria-label={tx('Chiudi', 'Close')}
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="p-5 space-y-4">
+                    <p className="text-xs leading-relaxed text-slate-700">
+                      {tx(
+                        `Spostando «${pendingManualMove.placeTitle}», la tappa «${pendingManualMove.violation.placeTitle}» (G${pendingManualMove.violationDayNumber}) cadrebbe alle ${pendingManualMove.violation.arrivalTime}–${pendingManualMove.violation.departureTime} (${localizeOpeningSummary(pendingManualMove.violation.summary, lang) || pendingManualMove.violation.summary}). Vuoi forzare comunque lo spostamento?`,
+                        `Moving "${pendingManualMove.placeTitle}" would put "${pendingManualMove.violation.placeTitle}" (D${pendingManualMove.violationDayNumber}) at ${pendingManualMove.violation.arrivalTime}–${pendingManualMove.violation.departureTime} (${localizeOpeningSummary(pendingManualMove.violation.summary, lang) || pendingManualMove.violation.summary}). Force the move anyway?`
+                      )}
+                    </p>
+
+                    <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 cursor-pointer hover:bg-slate-100/70 transition-colors">
+                      <input
+                        type="checkbox"
+                        checked={jumpAfterForcedMove}
+                        onChange={(e) => setJumpAfterForcedMove(e.target.checked)}
+                        className="mt-0.5 accent-blue-600 cursor-pointer shrink-0"
+                      />
+                      <span className="text-xs text-slate-800 leading-snug">
+                        <strong className="font-semibold block text-slate-900">
+                          {isCrossDayMove
+                            ? tx(
+                                `Vai subito al Giorno ${destDayNumber}${
+                                  pendingManualMove.targetArrivalTime
+                                    ? ` (${pendingManualMove.targetArrivalTime})`
+                                    : ''
+                                }`,
+                                `Go straight to Day ${destDayNumber}${
+                                  pendingManualMove.targetArrivalTime
+                                    ? ` (${pendingManualMove.targetArrivalTime})`
+                                    : ''
+                                }`
+                              )
+                            : tx(
+                                `Scorri alla nuova posizione${
+                                  pendingManualMove.targetArrivalTime
+                                    ? ` (${pendingManualMove.targetArrivalTime})`
+                                    : ''
+                                }`,
+                                `Scroll to new position${
+                                  pendingManualMove.targetArrivalTime
+                                    ? ` (${pendingManualMove.targetArrivalTime})`
+                                    : ''
+                                }`
+                              )}
+                        </strong>
+                        <span className="text-[11px] text-slate-500">
+                          {isCrossDayMove
+                            ? tx(
+                                'Apre automaticamente la giornata di destinazione ed evidenzia la tappa spostata',
+                                'Automatically opens the target day and highlights the moved stop'
+                              )
+                            : tx(
+                                'Evidenzia subito la tappa nella nuova fascia oraria',
+                                'Immediately highlights the stop in its new time slot'
+                              )}
+                        </span>
+                      </span>
+                    </label>
+
+                    <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={onDismissPendingManualMove}
+                        className="px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 transition-colors cursor-pointer"
+                      >
+                        {tx('Annulla', 'Cancel')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleConfirmForcedMove}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 transition-colors cursor-pointer shadow-2xs whitespace-nowrap"
+                      >
+                        <span>
+                          {isCrossDayMove && jumpAfterForcedMove
+                            ? tx(`Forza e vai al G${destDayNumber}`, `Force & go to D${destDayNumber}`)
+                            : tx('Forza spostamento', 'Force move')}
+                        </span>
+                        {isCrossDayMove && jumpAfterForcedMove && (
+                          <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0 justify-end">
-                <button
-                  type="button"
-                  onClick={onDismissPendingManualMove}
-                  className="px-3 py-1.5 rounded-lg text-xs font-semibold text-amber-950 bg-white hover:bg-amber-100 border border-amber-300 transition-colors cursor-pointer"
-                >
-                  {tx('Annulla', 'Cancel')}
-                </button>
-                <button
-                  type="button"
-                  onClick={onConfirmPendingManualMove}
-                  className="px-3.5 py-1.5 rounded-lg text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 transition-colors cursor-pointer shadow-2xs"
-                >
-                  {tx('Forza spostamento', 'Force move')}
-                </button>
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {activeDay && (
             <div className="space-y-4 mb-8">

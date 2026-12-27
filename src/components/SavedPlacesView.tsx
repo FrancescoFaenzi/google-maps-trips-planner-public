@@ -1056,9 +1056,7 @@ export const SavedPlacesView: React.FC<SavedPlacesViewProps> = ({
                           >
                             <Lock className="w-3 h-3 shrink-0" />
                             <span>
-                              {existingFixed
-                                ? tx('Modifica prenotazione', 'Edit booking')
-                                : tx('Prenota / Fissa', 'Book / Lock')}
+                              {existingFixed ? tx('Fissata', 'Locked') : tx('Fissa', 'Lock')}
                             </span>
                           </button>
                         )}

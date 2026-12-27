@@ -182,8 +182,10 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
   const [draftTitle, setDraftTitle] = useState<string>('');
   const [draftListId, setDraftListId] = useState<string>(defaultListId);
   const [draftRole, setDraftRole] = useState<PlaceRole>('attraction');
+  const [showDraftLockNotice, setShowDraftLockNotice] = useState<boolean>(false);
 
   useEffect(() => {
+    setShowDraftLockNotice(false);
     if (!draftNewPlace) return;
     setDraftTitle(draftNewPlace.title || '');
     setDraftRole(
@@ -592,24 +594,54 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={draftNewPlace.isLoading && !draftTitle.trim()}
-                  onClick={() =>
-                    onConfirmAddDraftPlace({
-                      title:
-                        draftTitle.trim() ||
-                        draftNewPlace.title ||
-                        tx('Luogo salvato su mappa', 'Place saved on map'),
-                      listId: draftListId,
-                      role: draftRole,
-                    })
-                  }
-                  className="w-full py-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>{tx('Salva nei miei luoghi', 'Save to my places')}</span>
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={draftNewPlace.isLoading && !draftTitle.trim()}
+                    onClick={() => {
+                      setShowDraftLockNotice(false);
+                      onConfirmAddDraftPlace({
+                        title:
+                          draftTitle.trim() ||
+                          draftNewPlace.title ||
+                          tx('Luogo salvato su mappa', 'Place saved on map'),
+                        listId: draftListId,
+                        role: draftRole,
+                      });
+                    }}
+                    className="flex-1 py-1.5 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                  >
+                    <Check className="w-3.5 h-3.5 shrink-0" />
+                    <span>{tx('Salva nei miei luoghi', 'Save to my places')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowDraftLockNotice(true)}
+                    className="py-1.5 px-2.5 rounded-lg bg-white hover:bg-indigo-50 text-slate-800 hover:text-indigo-900 border border-slate-300 hover:border-indigo-400 font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                    title={tx(
+                      'Per fissare questo luogo salvalo prima in una lista',
+                      'Save this place to a list first to lock it'
+                    )}
+                  >
+                    <Lock className="w-3 h-3 shrink-0 text-indigo-600" />
+                    <span>{tx('Fissa', 'Lock')}</span>
+                  </button>
+                </div>
+
+                {showDraftLockNotice && (
+                  <div
+                    role="alert"
+                    className="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-2 text-[11px] text-amber-950 flex items-start gap-1.5 leading-snug"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      {tx(
+                        'Per fissare giorno e ora devi prima salvare questo luogo in una delle tue liste salvate, poi potrai procedere.',
+                        'To lock a day and time, save this place to one of your saved lists first, then proceed.'
+                      )}
+                    </span>
+                  </div>
+                )}
 
                 <div className="pt-1.5 border-t border-slate-100 flex flex-col gap-1">
                   <a
@@ -815,7 +847,7 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
                 <div className="mt-2 space-y-1">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[10px] font-semibold text-slate-500">
-                      {tx('Prenotazione:', 'Booking lock:')}
+                      {tx('Orario fisso:', 'Fixed slot:')}
                     </span>
                     <button
                       type="button"
@@ -828,9 +860,7 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
                     >
                       <Lock className="w-3 h-3 shrink-0" />
                       <span>
-                        {existingFixed
-                          ? tx('Già prenotata · Modifica', 'Booked · Edit')
-                          : tx('Fissa / Prenota tappa', 'Lock / Book stop')}
+                        {existingFixed ? tx('Fissata', 'Locked') : tx('Fissa', 'Lock')}
                       </span>
                     </button>
                   </div>

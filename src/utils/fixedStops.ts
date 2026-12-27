@@ -6,6 +6,8 @@ import { formatMinutesClock, parseHHMMToMinutes } from './timeUtils';
 const HHMM_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const DATE_ISO_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
+export type FixedStopOptimizeScope = 'both' | 'target_only' | 'source_only' | 'none';
+
 export const MIN_FIXED_DURATION_MINUTES = 15;
 export const MAX_FIXED_DURATION_MINUTES = 480;
 

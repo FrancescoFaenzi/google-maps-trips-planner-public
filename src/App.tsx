@@ -4,7 +4,6 @@ import { Loader2, RefreshCw, AlertCircle, Star, X } from 'lucide-react';
 import {
   BookingVerification,
   DayItinerary,
-  FixedStopBooking,
   GroupMember,
   ItineraryStop,
   MapListSource,
@@ -878,6 +877,30 @@ function AppContent() {
     [hydratedItineraries]
   );
 
+  const findCurrentScheduledSlotForPlace = useCallback(
+    (placeId: string) => {
+      for (const day of hydratedItineraries) {
+        const match = day.stops.find(
+          (s) =>
+            !s.removedState &&
+            !s.anchorKind &&
+            (s.placeId === placeId || s.place.id === placeId)
+        );
+        if (match) {
+          return {
+            dayNumber: day.dayNumber,
+            dateIso: day.dateIso,
+            arrivalTime: match.arrivalTime,
+            departureTime: match.departureTime,
+            durationMinutes: match.durationMinutes,
+          };
+        }
+      }
+      return null;
+    },
+    [hydratedItineraries]
+  );
+
   const handleOpenFixedStopModal = useCallback(
     (
       place: SavedPlace,
@@ -888,21 +911,34 @@ function AppContent() {
       }
     ) => {
       const existing = findFixedStopByPlaceId(tripConfigRef.current.fixedStops, place.id);
+      const scheduled = findCurrentScheduledSlotForPlace(place.id);
       const activeDay = hydratedItineraries.find((d) => d.dayNumber === activeDayNumber);
       setFixedModalState({
         place,
         initialDateIso:
           existing?.dateIso ||
           prefill?.dateIso ||
+          scheduled?.dateIso ||
           activeDay?.dateIso ||
           hydratedItineraries[0]?.dateIso ||
           tripConfigRef.current.startDate,
-        initialStartTime: existing?.startTime || prefill?.startTime || '10:00',
-        initialDurationMinutes: existing?.durationMinutes || prefill?.durationMinutes || 60,
+        initialStartTime:
+          existing?.startTime || prefill?.startTime || scheduled?.arrivalTime || '10:00',
+        initialDurationMinutes:
+          existing?.durationMinutes ||
+          prefill?.durationMinutes ||
+          scheduled?.durationMinutes ||
+          place.suggestedDurationMinutes ||
+          60,
       });
     },
-    [activeDayNumber, hydratedItineraries]
+    [activeDayNumber, findCurrentScheduledSlotForPlace, hydratedItineraries]
   );
+
+  const fixedModalCurrentSlot = useMemo(() => {
+    if (!fixedModalState) return null;
+    return findCurrentScheduledSlotForPlace(fixedModalState.place.id);
+  }, [fixedModalState, findCurrentScheduledSlotForPlace]);
 
   const handleQuickLockStop = useCallback(
     (dayDateIso: string, stop: ItineraryStop, displayedStartTime?: string) => {
@@ -911,17 +947,13 @@ function AppContent() {
         displayedStartTime && /^\d{2}:\d{2}$/.test(displayedStartTime)
           ? displayedStartTime
           : stop.arrivalTime;
-      const booking: FixedStopBooking = {
-        placeId: stop.place.id,
+      handleOpenFixedStopModal(stop.place, {
         dateIso: dayDateIso,
         startTime,
         durationMinutes: stop.durationMinutes,
-        lockedAt: new Date().toISOString(),
-        placeSnapshot: { ...stop.place },
-      };
-      handleUpsertFixedStop(booking, { preserveCurrentDayLayout: true });
+      });
     },
-    [handleUpsertFixedStop]
+    [handleOpenFixedStopModal]
   );
 
   return (
@@ -1489,6 +1521,7 @@ function AppContent() {
             ? findFixedStopByPlaceId(tripConfig.fixedStops, fixedModalState.place.id)
             : undefined
         }
+        currentScheduledSlot={fixedModalCurrentSlot}
         initialDateIso={fixedModalState?.initialDateIso}
         initialStartTime={fixedModalState?.initialStartTime}
         initialDurationMinutes={fixedModalState?.initialDurationMinutes}
@@ -1496,8 +1529,8 @@ function AppContent() {
         tripStartDate={tripConfig.startDate}
         tripEndDate={tripConfig.endDate}
         allFixedStops={tripConfig.fixedStops || []}
-        onSave={(booking) => {
-          const ok = handleUpsertFixedStop(booking);
+        onSave={(booking, optimizeScope) => {
+          const ok = handleUpsertFixedStop(booking, { optimizeScope });
           if (ok) setFixedModalState(null);
         }}
         onUnlock={(placeId) => {

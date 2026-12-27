@@ -7,10 +7,12 @@ import {
 } from '../types/trip';
 import {
   DEFAULT_DAILY_PACE_CONFIG,
+  applyFixedStopToItineraries,
   optimizeGroupTrip,
   optimizeSingleDay,
 } from '../utils/tripOptimizer';
 import {
+  insertFixedStopChronologically,
   moveStopToSpecificDay,
   recalculateDayTimes,
   reorderStopInDayStops,
@@ -369,4 +371,183 @@ describe('Fixed / Booked Stops — Optimizer & Manual Edits', () => {
     expect(normalizedCfg.fixedStops).toHaveLength(1);
     expect(normalizedCfg.fixedStops?.[0].placeId).toBe(p1.id);
   });
+
+  it('supports all 4 selective day optimization scopes (none, target_only, source_only, both) on cross-day Fissa', () => {
+    const baseCfg = makeBaseConfig();
+    const initialPlan = optimizeGroupTrip(DEMO_PLACES, TEST_MEMBERS, baseCfg);
+    const day1 = initialPlan[0];
+    const day2 = initialPlan[1];
+
+    const movableFromDay1 = day1.stops.find((s) => !s.anchorKind && !s.removedState)!;
+    expect(movableFromDay1).toBeDefined();
+
+    const day1RemainingIds = day1.stops
+      .filter((s) => !s.anchorKind && !s.removedState && s.placeId !== movableFromDay1.placeId)
+      .map((s) => s.placeId);
+    const day2OriginalIds = day2.stops
+      .filter((s) => !s.anchorKind && !s.removedState)
+      .map((s) => s.placeId);
+
+    const movedBooking = makeFixedBooking(
+      movableFromDay1.place,
+      day2.dateIso,
+      '14:00',
+      60,
+      'Cross-day lock'
+    );
+    const nextCfg: TripConfig = {
+      ...baseCfg,
+      fixedStops: [movedBooking],
+    };
+
+    // 1. optimizeScope = 'none': preserves exact stop order on BOTH source (Day 1) and target (Day 2)
+    const planNone = applyFixedStopToItineraries({
+      places: DEMO_PLACES,
+      members: TEST_MEMBERS,
+      config: nextCfg,
+      currentItineraries: initialPlan,
+      booking: movedBooking,
+      optimizeScope: 'none',
+    });
+    const d1NoneIds = planNone[0].stops
+      .filter((s) => !s.anchorKind && !s.removedState)
+      .map((s) => s.placeId);
+    const d2NoneIds = planNone[1].stops
+      .filter((s) => !s.anchorKind && !s.removedState)
+      .map((s) => s.placeId);
+    expect(d1NoneIds).toEqual(day1RemainingIds);
+    expect(d2NoneIds.filter((id) => id !== movableFromDay1.placeId)).toEqual(day2OriginalIds);
+    const pinnedNone = planNone[1].stops.find((s) => s.placeId === movableFromDay1.placeId)!;
+    expect(pinnedNone.arrivalTime).toBe('14:00');
+    expect(pinnedNone.departureTime).toBe('15:00');
+
+    // 2. optimizeScope = 'target_only': keeps Day 1 exact order, optimizes Day 2 around pinned stop
+    const planTargetOnly = applyFixedStopToItineraries({
+      places: DEMO_PLACES,
+      members: TEST_MEMBERS,
+      config: nextCfg,
+      currentItineraries: initialPlan,
+      booking: movedBooking,
+      optimizeScope: 'target_only',
+    });
+    const d1TargetOnlyIds = planTargetOnly[0].stops
+      .filter((s) => !s.anchorKind && !s.removedState)
+      .map((s) => s.placeId);
+    expect(d1TargetOnlyIds).toEqual(day1RemainingIds);
+    const pinnedTargetOnly = planTargetOnly[1].stops.find(
+      (s) => s.placeId === movableFromDay1.placeId
+    )!;
+    expect(pinnedTargetOnly.arrivalTime).toBe('14:00');
+    expect(pinnedTargetOnly.departureTime).toBe('15:00');
+
+    // 3. optimizeScope = 'source_only': preserves Day 2 existing order, optimizes Day 1 without duplicating moved stop
+    const planSourceOnly = applyFixedStopToItineraries({
+      places: DEMO_PLACES,
+      members: TEST_MEMBERS,
+      config: nextCfg,
+      currentItineraries: initialPlan,
+      booking: movedBooking,
+      optimizeScope: 'source_only',
+    });
+    const d2SourceOnlyIds = planSourceOnly[1].stops
+      .filter((s) => !s.anchorKind && !s.removedState)
+      .map((s) => s.placeId);
+    expect(d2SourceOnlyIds.filter((id) => id !== movableFromDay1.placeId)).toEqual(day2OriginalIds);
+    expect(planSourceOnly[0].stops.some((s) => s.placeId === movableFromDay1.placeId)).toBe(false);
+    expect(
+      planSourceOnly[1].stops.find((s) => s.placeId === movableFromDay1.placeId)?.arrivalTime
+    ).toBe('14:00');
+
+    // 4. optimizeScope = 'both': optimizes both days while keeping moved stop pinned on Day 2 and absent from Day 1
+    const planBoth = applyFixedStopToItineraries({
+      places: DEMO_PLACES,
+      members: TEST_MEMBERS,
+      config: nextCfg,
+      currentItineraries: initialPlan,
+      booking: movedBooking,
+      optimizeScope: 'both',
+    });
+    expect(planBoth[0].stops.some((s) => s.placeId === movableFromDay1.placeId)).toBe(false);
+    const pinnedBoth = planBoth[1].stops.find((s) => s.placeId === movableFromDay1.placeId)!;
+    expect(pinnedBoth.arrivalTime).toBe('14:00');
+    expect(pinnedBoth.departureTime).toBe('15:00');
+  });
+
+  it('inserts a fixed stop chronologically without reordering surrounding stops', () => {
+    const config = makeBaseConfig();
+    const initialPlan = optimizeGroupTrip(DEMO_PLACES, TEST_MEMBERS, config);
+    const day1 = initialPlan[0];
+    const extraPlace = makePlace({
+      id: 'p-custom-extra',
+      title: 'Hidden Courtyard Museum',
+      lat: 48.857,
+      lng: 2.345,
+    });
+    const booking = makeFixedBooking(extraPlace, day1.dateIso, '11:30', 45);
+    const nextCfg: TripConfig = { ...config, fixedStops: [booking] };
+
+    const updatedDay = insertFixedStopChronologically(day1, booking, extraPlace, nextCfg);
+    const nonAnchorIdsBefore = day1.stops
+      .filter((s) => !s.anchorKind && !s.removedState)
+      .map((s) => s.placeId);
+    const nonAnchorIdsAfter = updatedDay.stops
+      .filter((s) => !s.anchorKind && !s.removedState)
+      .map((s) => s.placeId);
+
+    expect(nonAnchorIdsAfter).toContain(extraPlace.id);
+    expect(nonAnchorIdsAfter.filter((id) => id !== extraPlace.id)).toEqual(nonAnchorIdsBefore);
+    const inserted = updatedDay.stops.find((s) => s.placeId === extraPlace.id)!;
+    expect(inserted.arrivalTime).toBe('11:30');
+    expect(inserted.departureTime).toBe('12:15');
+  });
+
+  it('returns movedPlaceId and preview destination times on moveStopToSpecificDay conflict for jump-to-day modal', () => {
+    // 2026-05-14 is Thursday (day=4), 2026-05-15 is Friday (day=5).
+    // Create a place open on Thursday all day, but closed on Friday.
+    const thursdayOnly = makePlace({
+      id: 'p-thu-only',
+      title: 'Thursday Only Gallery',
+      lat: 48.859,
+      lng: 2.349,
+      isOpen24Hours: false,
+      openingPeriods: [
+        {
+          openDay: 4,
+          openMinutes: 8 * 60,
+          closeDay: 4,
+          closeMinutes: 22 * 60,
+        },
+      ],
+    });
+    const config = makeBaseConfig();
+    const plan = optimizeGroupTrip([...DEMO_PLACES, thursdayOnly], TEST_MEMBERS, config);
+    // Ensure thursdayOnly is on Day 1
+    const day1WithThu = insertFixedStopChronologically(
+      plan[0],
+      makeFixedBooking(thursdayOnly, plan[0].dateIso, '10:00', 60),
+      thursdayOnly,
+      config
+    );
+    // Clear fixedBooking so it can be manually moved across days
+    day1WithThu.stops = day1WithThu.stops.map((s) =>
+      s.placeId === thursdayOnly.id ? { ...s, fixedBooking: undefined } : s
+    );
+    const testPlan = [day1WithThu, plan[1]];
+    const thuStop = day1WithThu.stops.find((s) => s.placeId === thursdayOnly.id)!;
+
+    const result = moveStopToSpecificDay({
+      itineraries: testPlan,
+      sourceDayNumber: 1,
+      stopIndex: thuStop.stopIndex,
+      targetDayNumber: 2,
+      config,
+      forceOverride: false,
+    });
+
+    expect(result.status).toBe('conflict');
+    expect(result.movedPlaceId).toBe(thursdayOnly.id);
+    expect(result.targetArrivalTime).toMatch(/^\d{2}:\d{2}$/);
+    expect(result.targetDepartureTime).toMatch(/^\d{2}:\d{2}$/);
+  });
 });
+

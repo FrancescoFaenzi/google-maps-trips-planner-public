@@ -1,10 +1,20 @@
-import { DayItinerary, GroupMember, SavedPlace, TripConfig } from '../types/trip';
+import {
+  DayItinerary,
+  FixedStopBooking,
+  GroupMember,
+  SavedPlace,
+  TripConfig,
+} from '../types/trip';
 import {
   getTodayIso,
   getWeekdayFromIso,
   isPlaceOpenAnyTimeOnWeekday,
 } from './openingHours';
-import { getFixedStopsForDate, normalizeFixedStops } from './fixedStops';
+import {
+  FixedStopOptimizeScope,
+  getFixedStopsForDate,
+  normalizeFixedStops,
+} from './fixedStops';
 import {
   DEFAULT_DAILY_PACE_CONFIG,
   GroupDerivedProfile,
@@ -36,6 +46,7 @@ import {
   evaluateMustSeeWarnings,
   findBestAlternativeDayForStop,
   findFirstClosedStopInSequence,
+  insertFixedStopChronologically,
   insertStopIntoBestPosition,
   recalculateDayTimes,
 } from './optimizer/manualOperations';
@@ -321,3 +332,97 @@ export function optimizeSingleDay(
 
   return currentItineraries.map((day, idx) => (idx === targetDayIndex ? updatedDay : day));
 }
+
+export interface ApplyFixedStopToItinerariesParams {
+  places: SavedPlace[];
+  members: GroupMember[];
+  config: TripConfig;
+  currentItineraries: DayItinerary[];
+  booking: FixedStopBooking;
+  optimizeScope?: FixedStopOptimizeScope;
+}
+
+/**
+ * Applies a newly saved/updated `booking` onto `currentItineraries` with explicit selective
+ * optimization granularity:
+ * - `'both'`: optimizes both the target day and any source day(s) where the stop previously lived.
+ * - `'target_only'`: optimizes the target day; preserves exact stop order on source day(s).
+ * - `'source_only'`: preserves exact stop order on the target day (chronological insert); optimizes source day(s).
+ * - `'none'`: moves/inserts chronologically and recalculates times without re-optimizing any day.
+ */
+export function applyFixedStopToItineraries({
+  places,
+  members,
+  config,
+  currentItineraries,
+  booking,
+  optimizeScope = 'target_only',
+}: ApplyFixedStopToItinerariesParams): DayItinerary[] {
+  const targetDayIdx = currentItineraries.findIndex((d) => d.dateIso === booking.dateIso);
+  const resolvedPlace =
+    places.find((p) => p.id === booking.placeId) || booking.placeSnapshot;
+  const placesWithTarget = places.some((p) => p.id === booking.placeId)
+    ? places
+    : [...places, resolvedPlace];
+
+  // 1. Track and clean any active occurrences of this place on OTHER days
+  const sourceDayIndices: number[] = [];
+  let workingItins = currentItineraries.map((day, idx) => {
+    if (idx === targetDayIdx) return day;
+    const hasActiveOnOtherDay = day.stops.some(
+      (s) =>
+        !s.removedState &&
+        !s.anchorKind &&
+        (s.placeId === booking.placeId || s.place.id === booking.placeId)
+    );
+    if (!hasActiveOnOtherDay) return day;
+    sourceDayIndices.push(idx);
+    const cleanedStops = day.stops.filter(
+      (s) =>
+        s.anchorKind ||
+        s.removedState ||
+        (s.placeId !== booking.placeId && s.place.id !== booking.placeId)
+    );
+    return recalculateDayTimes({ ...day, stops: cleanedStops }, config);
+  });
+
+  const shouldOptimizeTarget =
+    optimizeScope === 'both' || optimizeScope === 'target_only';
+  const shouldOptimizeSource =
+    optimizeScope === 'both' || optimizeScope === 'source_only';
+
+  // 2. Update the target day FIRST so source-day optimization sees booking.placeId as already scheduled
+  if (targetDayIdx >= 0) {
+    if (shouldOptimizeTarget) {
+      workingItins = optimizeSingleDay(
+        placesWithTarget,
+        members,
+        config,
+        workingItins,
+        targetDayIdx
+      );
+    } else {
+      workingItins = workingItins.map((day, idx) =>
+        idx === targetDayIdx
+          ? insertFixedStopChronologically(day, booking, resolvedPlace, config)
+          : day
+      );
+    }
+  }
+
+  // 3. Optionally optimize each source day from which the stop was moved
+  if (shouldOptimizeSource && sourceDayIndices.length > 0) {
+    for (const srcIdx of sourceDayIndices) {
+      workingItins = optimizeSingleDay(
+        placesWithTarget,
+        members,
+        config,
+        workingItins,
+        srcIdx
+      );
+    }
+  }
+
+  return workingItins;
+}
+

@@ -954,7 +954,7 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                               )}
                             >
                               <Lock className="w-3 h-3 shrink-0" />
-                              <span>{tx('Già prenotata · Fissa', 'Already booked · Lock')}</span>
+                              <span>{tx('Fissa', 'Lock')}</span>
                             </button>
                           )}
                         </div>
@@ -978,164 +978,325 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
             </div>
           </div>
 
-          {/* Right Controls */}
-          <div className="flex items-center justify-end gap-2.5 flex-wrap pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 shrink-0">
-            {isFixedStop && fixedBooking ? (
-              <div className="inline-flex items-center gap-1">
-                {onOpenFixedStopModal && (
+          {/* Right Controls — Logically Grouped: [Schedule: Fissa · Giorno · Durata · Ordine] | [Place: Must-see · Cambia · Cestina] | [Map Links] */}
+          <div className="flex items-center justify-end gap-2 flex-wrap pt-2.5 sm:pt-0 border-t sm:border-t-0 border-slate-100 shrink-0">
+            {/* Group 1: Schedule & Timing (Fissa, Giorno, Durata, Reorder) */}
+            <div
+              role="group"
+              aria-label={tx('Programmazione tappa', 'Stop schedule')}
+              className="inline-flex items-center gap-1.5 flex-wrap bg-slate-50/80 border border-slate-200/80 rounded-xl p-1"
+            >
+              {isFixedStop && fixedBooking ? (
+                <div className="inline-flex items-center gap-1">
+                  {onOpenFixedStopModal && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenFixedStopModal(masterPlace, {
+                          dateIso: fixedBooking.dateIso,
+                          startTime: fixedBooking.startTime,
+                          durationMinutes: fixedBooking.durationMinutes,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700 transition-colors cursor-pointer whitespace-nowrap shadow-2xs"
+                      title={tx(
+                        'Modifica giorno, ora, durata o nota della tappa fissata',
+                        'Edit locked day, time, duration, or note'
+                      )}
+                    >
+                      <Lock className="w-3.5 h-3.5 shrink-0" />
+                      <span>{tx('Fissata', 'Locked')}</span>
+                    </button>
+                  )}
+                  {onUnlockFixedStop && (
+                    <button
+                      type="button"
+                      onClick={() => onUnlockFixedStop(stop.place.id)}
+                      className="p-1.5 rounded-lg border border-indigo-200 bg-white text-indigo-700 hover:text-rose-700 hover:border-rose-200 hover:bg-rose-50 transition-colors cursor-pointer"
+                      title={tx('Sblocca tappa (rimuovi orario fisso)', 'Unlock stop (remove fixed time)')}
+                    >
+                      <Unlock className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              ) : (
+                (onOpenFixedStopModal || onQuickLockStop) && (
                   <button
                     type="button"
-                    onClick={() =>
-                      onOpenFixedStopModal(masterPlace, {
-                        dateIso: fixedBooking.dateIso,
-                        startTime: fixedBooking.startTime,
-                        durationMinutes: fixedBooking.durationMinutes,
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700 transition-colors cursor-pointer whitespace-nowrap shadow-2xs"
+                    onClick={() => {
+                      if (onOpenFixedStopModal) {
+                        onOpenFixedStopModal(masterPlace, {
+                          dateIso: activeDay.dateIso,
+                          startTime: displayArrival,
+                          durationMinutes: stop.durationMinutes,
+                        });
+                      } else if (onQuickLockStop) {
+                        onQuickLockStop(activeDay.dateIso, stop, displayArrival);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border bg-white text-slate-700 border-slate-200 hover:border-indigo-300 hover:text-indigo-700 hover:bg-indigo-50/70 transition-colors cursor-pointer whitespace-nowrap"
                     title={tx(
-                      'Modifica data, orario, durata o nota prenotazione',
-                      'Edit locked date, time, duration, or booking note'
+                      `Fissa giorno, ora specifica (${displayArrival}) e durata per questa tappa`,
+                      `Lock day, specific time (${displayArrival}), and duration for this stop`
                     )}
                   >
-                    <Lock className="w-3.5 h-3.5 shrink-0" />
-                    <span>{tx('Fissata · Modifica', 'Locked · Edit')}</span>
+                    <Lock className="w-3.5 h-3.5 shrink-0 text-indigo-600" />
+                    <span>{tx('Fissa', 'Lock')}</span>
                   </button>
-                )}
-                {onUnlockFixedStop && (
+                )
+              )}
+
+              {canMoveAcrossDays && (
+                <div className="relative">
                   <button
                     type="button"
-                    onClick={() => onUnlockFixedStop(stop.place.id)}
-                    className="p-1.5 rounded-lg border border-indigo-200 bg-white text-indigo-700 hover:text-rose-700 hover:border-rose-200 hover:bg-rose-50 transition-colors cursor-pointer"
-                    title={tx('Sblocca tappa (rimuovi orario fisso)', 'Unlock stop (remove fixed time)')}
+                    onClick={() => {
+                      setOpenRemoveMenuIdx(null);
+                      setOpenMoveDayMenuIdx((prev) => (prev === stopIdx ? null : stopIdx));
+                    }}
+                    aria-expanded={openMoveDayMenuIdx === stopIdx}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                      openMoveDayMenuIdx === stopIdx
+                        ? 'bg-blue-50 text-blue-700 border-blue-300'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-300'
+                    }`}
+                    title={tx(
+                      'Sposta questa tappa in un altro giorno del viaggio',
+                      'Move this stop to another day of the trip'
+                    )}
                   >
-                    <Unlock className="w-3.5 h-3.5" />
+                    <CalendarDays className="w-3.5 h-3.5 text-blue-600" />
+                    <span>{tx('Giorno', 'Day')}</span>
                   </button>
-                )}
-              </div>
-            ) : (
-              onQuickLockStop && (
+
+                  {openMoveDayMenuIdx === stopIdx && (
+                    <div className="absolute right-0 mt-1.5 w-64 bg-white border border-slate-200 rounded-xl shadow-lg p-1.5 z-30">
+                      <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-slate-100 mb-1">
+                        <span className="text-[11px] font-bold text-slate-700">
+                          {tx('Sposta tappa al giorno...', 'Move stop to day...')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setOpenMoveDayMenuIdx(null)}
+                          className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                          aria-label={tx('Chiudi menu', 'Close menu')}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="max-h-56 overflow-y-auto space-y-0.5">
+                        {itineraries
+                          .filter((d) => d.dayNumber !== activeDay.dayNumber)
+                          .map((targetDay) => (
+                            <button
+                              key={`move-day-${targetDay.dayNumber}`}
+                              type="button"
+                              onClick={() => {
+                                setOpenMoveDayMenuIdx(null);
+                                onMoveStopToDay(
+                                  activeDay.dayNumber,
+                                  stop.stopIndex,
+                                  targetDay.dayNumber
+                                );
+                              }}
+                              className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-blue-50 transition-colors cursor-pointer flex items-center justify-between gap-2 text-xs"
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                                  style={{ backgroundColor: targetDay.color }}
+                                />
+                                <span className="font-bold text-slate-900">
+                                  {tx('G', 'D')}
+                                  {targetDay.dayNumber}
+                                </span>
+                                <span className="text-slate-600 truncate">
+                                  {formatLocalizedDayLabel(
+                                    targetDay.dateIso,
+                                    lang,
+                                    targetDay.date
+                                  )}
+                                </span>
+                              </span>
+                              <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
+                                {countSightseeingStops(targetDay.stops)}
+                              </span>
+                            </button>
+                          ))}
+                      </div>
+
+                      <div className="border-t border-slate-100 mt-1 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenMoveDayMenuIdx(null);
+                            onMoveStopToAnotherDay(activeDay.dayNumber, stop.stopIndex);
+                          }}
+                          className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer flex items-center gap-2 text-xs font-semibold text-blue-700"
+                        >
+                          <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
+                          <span>{tx('Miglior giorno (auto)', 'Best day (auto)')}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div
+                className="flex items-center gap-1 text-xs text-slate-600 bg-white border border-slate-200 px-2 py-1 rounded-lg"
+                title={tx('Durata della visita', 'Visit duration')}
+              >
+                <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                 <button
                   type="button"
-                  onClick={() => onQuickLockStop(activeDay.dateIso, stop, displayArrival)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border bg-white text-slate-700 border-slate-200 hover:border-indigo-300 hover:text-indigo-700 hover:bg-indigo-50/70 transition-colors cursor-pointer whitespace-nowrap"
-                  title={tx(
-                    `Fissa subito questa tappa al giorno e orario attuali (${displayArrival}, ${stop.durationMinutes}m) come Già prenotata`,
-                    `Lock this stop immediately at its current day and time (${displayArrival}, ${stop.durationMinutes}m) as Already booked`
-                  )}
+                  onClick={() => onAdjustDuration(activeDay.dayNumber, stop.stopIndex, -15)}
+                  className="text-slate-400 hover:text-slate-900 px-1 font-bold cursor-pointer"
+                  title={tx('Riduci di 15m', 'Decrease by 15m')}
                 >
-                  <Lock className="w-3.5 h-3.5 shrink-0 text-indigo-600" />
-                  <span>{tx('Fissa', 'Lock')}</span>
+                  -
                 </button>
-              )
-            )}
+                <span className="font-mono font-semibold text-slate-800 tabular-nums">
+                  {stop.durationMinutes}m
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onAdjustDuration(activeDay.dayNumber, stop.stopIndex, 15)}
+                  className="text-slate-400 hover:text-slate-900 px-1 font-bold cursor-pointer"
+                  title={tx('Aumenta di 15m', 'Increase by 15m')}
+                >
+                  +
+                </button>
+              </div>
 
-            {members[0] && (
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  disabled={!canMoveUp}
+                  onClick={() => onMoveStop(activeDay.dayNumber, stop.stopIndex, 'up')}
+                  className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100 hover:border-slate-300 disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  title={tx('Sposta su (anticipa tappa)', 'Move up (earlier)')}
+                >
+                  <ChevronUp className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={!canMoveDown}
+                  onClick={() => onMoveStop(activeDay.dayNumber, stop.stopIndex, 'down')}
+                  className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100 hover:border-slate-300 disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  title={tx('Sposta giù (posticipa tappa)', 'Move down (later)')}
+                >
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Group 2: Place Selection & Actions (Must-see, Cambia, Cestina) */}
+            <div
+              role="group"
+              aria-label={tx('Azioni luogo', 'Place actions')}
+              className="inline-flex items-center gap-1.5 flex-wrap bg-slate-50/80 border border-slate-200/80 rounded-xl p-1"
+            >
+              {members[0] && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onVote(masterPlace.id, members[0].id, isStopMustSee ? 'neutral' : 'yes')
+                  }
+                  aria-pressed={isStopMustSee}
+                  title={
+                    isStopMustSee
+                      ? tx(
+                          'Rimuovi Must-see (sincronizzato con Mappa e Liste)',
+                          'Remove Must-see (synced with Map & Lists)'
+                        )
+                      : tx(
+                          'Segna come Must-see (sincronizzato con Mappa e Liste)',
+                          'Mark as Must-see (synced with Map & Lists)'
+                        )
+                  }
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                    isStopMustSee
+                      ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700 shadow-2xs'
+                      : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300 hover:text-emerald-700 hover:bg-emerald-50/70'
+                  }`}
+                >
+                  <Star
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      isStopMustSee ? 'fill-current text-white' : 'text-slate-400'
+                    }`}
+                  />
+                  <span>Must-see</span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={() =>
-                  onVote(masterPlace.id, members[0].id, isStopMustSee ? 'neutral' : 'yes')
-                }
-                aria-pressed={isStopMustSee}
+                disabled={isFixedStop}
+                onClick={() => {
+                  setOpenRemoveMenuIdx(null);
+                  setOpenMoveDayMenuIdx(null);
+                  onOpenAlternativeModal(activeDay.dayNumber, stopIdx);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white hover:bg-blue-50 hover:text-blue-700 border border-slate-200 hover:border-blue-300 disabled:opacity-35 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                 title={
-                  isStopMustSee
+                  isFixedStop
                     ? tx(
-                        'Rimuovi Must-see (sincronizzato con Mappa e Liste)',
-                        'Remove Must-see (synced with Map & Lists)'
+                        'Tappa fissata: sbloccala prima per sostituirla',
+                        'Locked stop: unlock it first to swap it'
                       )
                     : tx(
-                        'Segna come Must-see (sincronizzato con Mappa e Liste)',
-                        'Mark as Must-see (synced with Map & Lists)'
+                        'Chiedi una proposta alternativa o scegli un altro luogo da Salvati o Google Maps',
+                        'Get an alternative suggestion or pick another place from Saved Places or Google Maps'
                       )
                 }
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
-                  isStopMustSee
-                    ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700 shadow-2xs'
-                    : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300 hover:text-emerald-700 hover:bg-emerald-50/70'
-                }`}
               >
-                <Star
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    isStopMustSee ? 'fill-current text-white' : 'text-slate-400'
-                  }`}
-                />
-                <span>Must-see</span>
+                <ArrowRightLeft className="w-3.5 h-3.5 text-blue-600" />
+                <span>{tx('Cambia', 'Swap')}</span>
               </button>
-            )}
-            <div className="flex items-center gap-1.5 text-xs text-slate-600 bg-slate-50 border border-slate-200 px-2.5 py-1 rounded-lg">
-              <Clock className="w-3.5 h-3.5 text-slate-400" />
-              <span className="font-mono font-semibold tabular-nums">{stop.durationMinutes}m</span>
-              <button
-                type="button"
-                onClick={() => onAdjustDuration(activeDay.dayNumber, stop.stopIndex, -15)}
-                className="text-slate-400 hover:text-slate-800 px-1 font-bold cursor-pointer"
-                title={tx('Riduci di 15m', 'Decrease by 15m')}
-              >
-                -
-              </button>
-              <button
-                type="button"
-                onClick={() => onAdjustDuration(activeDay.dayNumber, stop.stopIndex, 15)}
-                className="text-slate-400 hover:text-slate-800 px-1 font-bold cursor-pointer"
-                title={tx('Aumenta di 15m', 'Increase by 15m')}
-              >
-                +
-              </button>
-            </div>
 
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                disabled={!canMoveUp}
-                onClick={() => onMoveStop(activeDay.dayNumber, stop.stopIndex, 'up')}
-                className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100 hover:border-slate-300 disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                title={tx('Sposta su (anticipa tappa)', 'Move up (earlier)')}
-              >
-                <ChevronUp className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                disabled={!canMoveDown}
-                onClick={() => onMoveStop(activeDay.dayNumber, stop.stopIndex, 'down')}
-                className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100 hover:border-slate-300 disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                title={tx('Sposta giù (posticipa tappa)', 'Move down (later)')}
-              >
-                <ChevronDown className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            {canMoveAcrossDays && (
               <div className="relative">
                 <button
                   type="button"
+                  disabled={isFixedStop}
                   onClick={() => {
-                    setOpenRemoveMenuIdx(null);
-                    setOpenMoveDayMenuIdx((prev) => (prev === stopIdx ? null : stopIdx));
+                    setOpenMoveDayMenuIdx(null);
+                    setOpenRemoveMenuIdx((prev) => (prev === stopIdx ? null : stopIdx));
                   }}
-                  aria-expanded={openMoveDayMenuIdx === stopIdx}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
-                    openMoveDayMenuIdx === stopIdx
-                      ? 'bg-blue-50 text-blue-700 border-blue-300'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-300'
+                  aria-expanded={openRemoveMenuIdx === stopIdx}
+                  className={`p-1.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
+                    openRemoveMenuIdx === stopIdx
+                      ? 'bg-rose-50 text-rose-600 border-rose-200'
+                      : 'bg-white text-slate-500 border-slate-200 hover:text-rose-600 hover:bg-rose-50/70 hover:border-rose-200'
                   }`}
-                  title={tx(
-                    'Sposta questa tappa in un altro giorno del viaggio',
-                    'Move this stop to another day of the trip'
-                  )}
+                  title={
+                    isFixedStop
+                      ? tx(
+                          'Tappa fissata: sbloccala prima per rimuoverla',
+                          'Locked stop: unlock it first to remove it'
+                        )
+                      : tx(
+                          'Rimuovi o sposta automaticamente su un altro giorno',
+                          'Remove or automatically move to another day'
+                        )
+                  }
                 >
-                  <CalendarDays className="w-3.5 h-3.5 text-blue-600" />
-                  <span>{tx('Giorno', 'Day')}</span>
+                  <Trash2 className="w-3.5 h-3.5" />
                 </button>
 
-                {openMoveDayMenuIdx === stopIdx && (
-                  <div className="absolute right-0 mt-1.5 w-64 bg-white border border-slate-200 rounded-xl shadow-lg p-1.5 z-30">
+                {openRemoveMenuIdx === stopIdx && (
+                  <div className="absolute right-0 mt-1.5 w-72 bg-white border border-slate-200 rounded-xl shadow-lg p-1.5 z-30">
                     <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-slate-100 mb-1">
                       <span className="text-[11px] font-bold text-slate-700">
-                        {tx('Sposta tappa al giorno...', 'Move stop to day...')}
+                        {tx(
+                          'Cosa fare con questa tappa?',
+                          'What would you like to do with this stop?'
+                        )}
                       </span>
                       <button
                         type="button"
-                        onClick={() => setOpenMoveDayMenuIdx(null)}
+                        onClick={() => setOpenRemoveMenuIdx(null)}
                         className="text-slate-400 hover:text-slate-700 cursor-pointer"
                         aria-label={tx('Chiudi menu', 'Close menu')}
                       >
@@ -1143,226 +1304,98 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                       </button>
                     </div>
 
-                    <div className="max-h-56 overflow-y-auto space-y-0.5">
-                      {itineraries
-                        .filter((d) => d.dayNumber !== activeDay.dayNumber)
-                        .map((targetDay) => (
-                          <button
-                            key={`move-day-${targetDay.dayNumber}`}
-                            type="button"
-                            onClick={() => {
-                              setOpenMoveDayMenuIdx(null);
-                              onMoveStopToDay(
-                                activeDay.dayNumber,
-                                stop.stopIndex,
-                                targetDay.dayNumber
-                              );
-                            }}
-                            className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-blue-50 transition-colors cursor-pointer flex items-center justify-between gap-2 text-xs"
-                          >
-                            <span className="flex items-center gap-2 min-w-0">
-                              <span
-                                className="w-2.5 h-2.5 rounded-full shrink-0"
-                                style={{ backgroundColor: targetDay.color }}
-                              />
-                              <span className="font-bold text-slate-900">
-                                {tx('G', 'D')}
-                                {targetDay.dayNumber}
-                              </span>
-                              <span className="text-slate-600 truncate">
-                                {formatLocalizedDayLabel(
-                                  targetDay.dateIso,
-                                  lang,
-                                  targetDay.date
-                                )}
-                              </span>
-                            </span>
-                            <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
-                              {countSightseeingStops(targetDay.stops)}
-                            </span>
-                          </button>
-                        ))}
-                    </div>
+                    <button
+                      type="button"
+                      disabled={itineraries.length < 2}
+                      onClick={() => {
+                        setOpenRemoveMenuIdx(null);
+                        onMoveStopToAnotherDay(activeDay.dayNumber, stop.stopIndex);
+                      }}
+                      className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-blue-50 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer flex items-start gap-2.5"
+                      title={
+                        itineraries.length < 2
+                          ? tx(
+                              'Richiede un viaggio di almeno 2 giorni',
+                              'Requires a trip of at least 2 days'
+                            )
+                          : tx(
+                              'Trova automaticamente il giorno più compatibile e riottimizza il percorso',
+                              'Automatically find the best matching day and re-optimize the route'
+                            )
+                      }
+                    >
+                      <ArrowRightLeft className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900">
+                          {tx('Sposta su altro giorno (auto)', 'Move to another day (auto)')}
+                        </div>
+                        <div className="text-[11px] text-slate-500 leading-snug">
+                          {itineraries.length < 2
+                            ? tx(
+                                'Disponibile solo con almeno 2 giorni',
+                                'Only available for trips of 2+ days'
+                              )
+                            : tx(
+                                'Inserisce nel giorno migliore e ottimizza il percorso · ripristinabile',
+                                'Inserts into the best day and optimizes route · reversible'
+                              )}
+                        </div>
+                      </div>
+                    </button>
 
-                    <div className="border-t border-slate-100 mt-1 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOpenMoveDayMenuIdx(null);
-                          onMoveStopToAnotherDay(activeDay.dayNumber, stop.stopIndex);
-                        }}
-                        className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer flex items-center gap-2 text-xs font-semibold text-blue-700"
-                      >
-                        <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
-                        <span>{tx('Miglior giorno (auto)', 'Best day (auto)')}</span>
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenRemoveMenuIdx(null);
+                        onRemoveStopFromTrip(activeDay.dayNumber, stop.stopIndex);
+                      }}
+                      className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer flex items-start gap-2.5 mt-0.5"
+                    >
+                      <Trash2 className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-rose-900">
+                          {tx('Rimuovi dal giorno e dal viaggio', 'Remove from day & trip')}
+                        </div>
+                        <div className="text-[11px] text-slate-500 leading-snug">
+                          {tx(
+                            'Esclude dal viaggio ma resta visibile qui per il ripristino',
+                            'Excludes from the trip while keeping a restore card here'
+                          )}
+                        </div>
+                      </div>
+                    </button>
                   </div>
                 )}
               </div>
-            )}
+            </div>
 
-            <button
-              type="button"
-              disabled={isFixedStop}
-              onClick={() => {
-                setOpenRemoveMenuIdx(null);
-                setOpenMoveDayMenuIdx(null);
-                onOpenAlternativeModal(activeDay.dayNumber, stopIdx);
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white hover:bg-blue-50 hover:text-blue-700 border border-slate-200 hover:border-blue-300 disabled:opacity-35 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-              title={
-                isFixedStop
-                  ? tx(
-                      'Tappa fissata: sbloccala prima per sostituirla',
-                      'Locked stop: unlock it first to swap it'
-                    )
-                  : tx(
-                      'Chiedi una proposta alternativa o scegli un altro luogo da Salvati o Google Maps',
-                      'Get an alternative suggestion or pick another place from Saved Places or Google Maps'
-                    )
-              }
-            >
-              <ArrowRightLeft className="w-3.5 h-3.5 text-blue-600" />
-              <span>{tx('Cambia', 'Swap')}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onSelectPlaceForMap(stop.place);
-                onSwitchToMap();
-              }}
-              className="flex items-center gap-1 px-2 py-1 text-xs font-semibold text-blue-600 hover:text-blue-800 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
-              title={tx('Mostra su mappa', 'Show on map')}
-            >
-              <MapPin className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{tx('Mappa', 'Map')}</span>
-            </button>
-
-            <a
-              href={
-                stop.place.googleMapsUrl ||
-                `https://www.google.com/maps/search/?api=1&query=${stop.place.lat},${stop.place.lng}`
-              }
-              target="_blank"
-              rel="noopener noreferrer"
-              className="p-1.5 text-slate-400 hover:text-blue-600 transition-colors"
-              title={tx('Apri su Google Maps', 'Open in Google Maps')}
-            >
-              <ExternalLink className="w-4 h-4" />
-            </a>
-
-            <div className="relative">
+            {/* Quick Map Links */}
+            <div className="inline-flex items-center gap-0.5 shrink-0">
               <button
                 type="button"
-                disabled={isFixedStop}
                 onClick={() => {
-                  setOpenMoveDayMenuIdx(null);
-                  setOpenRemoveMenuIdx((prev) => (prev === stopIdx ? null : stopIdx));
+                  onSelectPlaceForMap(stop.place);
+                  onSwitchToMap();
                 }}
-                aria-expanded={openRemoveMenuIdx === stopIdx}
-                className={`p-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
-                  openRemoveMenuIdx === stopIdx
-                    ? 'bg-rose-50 text-rose-600'
-                    : 'text-slate-400 hover:text-rose-600 hover:bg-rose-50/70'
-                }`}
-                title={
-                  isFixedStop
-                    ? tx(
-                        'Tappa fissata: sbloccala prima per rimuoverla',
-                        'Locked stop: unlock it first to remove it'
-                      )
-                    : tx(
-                        'Rimuovi o sposta automaticamente su un altro giorno',
-                        'Remove or automatically move to another day'
-                      )
-                }
+                className="flex items-center gap-1 px-2 py-1 text-xs font-semibold text-blue-600 hover:text-blue-800 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                title={tx('Mostra su mappa', 'Show on map')}
               >
-                <Trash2 className="w-4 h-4" />
+                <MapPin className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{tx('Mappa', 'Map')}</span>
               </button>
 
-              {openRemoveMenuIdx === stopIdx && (
-                <div className="absolute right-0 mt-1.5 w-72 bg-white border border-slate-200 rounded-xl shadow-lg p-1.5 z-30">
-                  <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-slate-100 mb-1">
-                    <span className="text-[11px] font-bold text-slate-700">
-                      {tx(
-                        'Cosa fare con questa tappa?',
-                        'What would you like to do with this stop?'
-                      )}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setOpenRemoveMenuIdx(null)}
-                      className="text-slate-400 hover:text-slate-700 cursor-pointer"
-                      aria-label={tx('Chiudi menu', 'Close menu')}
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={itineraries.length < 2}
-                    onClick={() => {
-                      setOpenRemoveMenuIdx(null);
-                      onMoveStopToAnotherDay(activeDay.dayNumber, stop.stopIndex);
-                    }}
-                    className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-blue-50 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer flex items-start gap-2.5"
-                    title={
-                      itineraries.length < 2
-                        ? tx(
-                            'Richiede un viaggio di almeno 2 giorni',
-                            'Requires a trip of at least 2 days'
-                          )
-                        : tx(
-                            'Trova automaticamente il giorno più compatibile e riottimizza il percorso',
-                            'Automatically find the best matching day and re-optimize the route'
-                          )
-                    }
-                  >
-                    <ArrowRightLeft className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-slate-900">
-                        {tx('Sposta su altro giorno (auto)', 'Move to another day (auto)')}
-                      </div>
-                      <div className="text-[11px] text-slate-500 leading-snug">
-                        {itineraries.length < 2
-                          ? tx(
-                              'Disponibile solo con almeno 2 giorni',
-                              'Only available for trips of 2+ days'
-                            )
-                          : tx(
-                              'Inserisce nel giorno migliore e ottimizza il percorso · ripristinabile',
-                              'Inserts into the best day and optimizes route · reversible'
-                            )}
-                      </div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenRemoveMenuIdx(null);
-                      onRemoveStopFromTrip(activeDay.dayNumber, stop.stopIndex);
-                    }}
-                    className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer flex items-start gap-2.5 mt-0.5"
-                  >
-                    <Trash2 className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-rose-900">
-                        {tx('Rimuovi dal giorno e dal viaggio', 'Remove from day & trip')}
-                      </div>
-                      <div className="text-[11px] text-slate-500 leading-snug">
-                        {tx(
-                          'Esclude dal viaggio ma resta visibile qui per il ripristino',
-                          'Excludes from the trip while keeping a restore card here'
-                        )}
-                      </div>
-                    </div>
-                  </button>
-                </div>
-              )}
+              <a
+                href={
+                  stop.place.googleMapsUrl ||
+                  `https://www.google.com/maps/search/?api=1&query=${stop.place.lat},${stop.place.lng}`
+                }
+                target="_blank"
+                rel="noopener noreferrer"
+                className="p-1.5 text-slate-400 hover:text-blue-600 transition-colors"
+                title={tx('Apri su Google Maps', 'Open in Google Maps')}
+              >
+                <ExternalLink className="w-4 h-4" />
+              </a>
             </div>
           </div>
         </div>

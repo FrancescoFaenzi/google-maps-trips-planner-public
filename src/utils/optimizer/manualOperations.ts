@@ -14,8 +14,10 @@ import {
 } from '../openingHours';
 import {
   clampFixedDuration,
+  getFixedStopEndTime,
   getFixedStopStartMinutes,
   getFixedStopsForDate,
+  inferFixedMealSlot,
 } from '../fixedStops';
 import { formatMinutesClock, parseHHMMToMinutes } from '../timeUtils';
 import { normalizeTimeWindow } from '../timeWindow';
@@ -627,7 +629,10 @@ export interface MoveStopToSpecificDayResult {
   nextItineraries?: DayItinerary[];
   violation?: ClosedStopViolation;
   violationDayNumber?: number;
+  movedPlaceId?: string;
   movedPlaceTitle?: string;
+  targetArrivalTime?: string;
+  targetDepartureTime?: string;
 }
 
 /**
@@ -701,6 +706,14 @@ export function moveStopToSpecificDay({
   );
 
   if (!forceOverride) {
+    const previewTargetDay = recalculateDayTimes(
+      { ...cleanedTargetDay, stops: candidateTargetStops },
+      config
+    );
+    const previewMovedStop = previewTargetDay.stops.find(
+      (s) => !s.removedState && !s.anchorKind && s.placeId === targetStop.placeId
+    );
+
     const targetViolation = findFirstClosedStopInSequence(
       cleanedTargetDay,
       candidateTargetStops,
@@ -711,7 +724,10 @@ export function moveStopToSpecificDay({
         status: 'conflict',
         violation: targetViolation,
         violationDayNumber: targetDay.dayNumber,
+        movedPlaceId: targetStop.placeId,
         movedPlaceTitle: targetStop.place.title,
+        targetArrivalTime: previewMovedStop?.arrivalTime,
+        targetDepartureTime: previewMovedStop?.departureTime,
       };
     }
 
@@ -725,7 +741,10 @@ export function moveStopToSpecificDay({
         status: 'conflict',
         violation: sourceViolation,
         violationDayNumber: sourceDay.dayNumber,
+        movedPlaceId: targetStop.placeId,
         movedPlaceTitle: targetStop.place.title,
+        targetArrivalTime: previewMovedStop?.arrivalTime,
+        targetDepartureTime: previewMovedStop?.departureTime,
       };
     }
   }
@@ -740,10 +759,92 @@ export function moveStopToSpecificDay({
     return day;
   });
 
+  const committedMovedStop = nextItineraries[targetDayIdx]?.stops.find(
+    (s) => !s.removedState && !s.anchorKind && s.placeId === targetStop.placeId
+  );
+
   return {
     status: 'moved',
     nextItineraries,
+    movedPlaceId: targetStop.placeId,
     movedPlaceTitle: targetStop.place.title,
+    targetArrivalTime: committedMovedStop?.arrivalTime,
+    targetDepartureTime: committedMovedStop?.departureTime,
   };
 }
+
+/**
+ * Inserts or updates a fixed stop inside `day` at the chronological position matching
+ * `booking.startTime`, preserving the exact relative order of all other stops in the day
+ * (no re-optimization of surrounding stops). Respects `morning_start` and `evening_return` anchors.
+ */
+export function insertFixedStopChronologically(
+  day: DayItinerary,
+  booking: FixedStopBooking,
+  place: SavedPlace,
+  config: TripConfig
+): DayItinerary {
+  const existingStop = day.stops.find(
+    (s) =>
+      !s.removedState &&
+      !s.anchorKind &&
+      (s.placeId === booking.placeId || s.place.id === booking.placeId)
+  );
+
+  // Remove any active or stale ghost copy of this place in the target day first
+  const remaining = day.stops.filter(
+    (s) => s.anchorKind || (s.placeId !== booking.placeId && s.place.id !== booking.placeId)
+  );
+
+  const fixedStop: ItineraryStop = {
+    ...(existingStop || {
+      stopIndex: 1,
+      placeId: booking.placeId,
+      place,
+      arrivalTime: booking.startTime,
+      departureTime: getFixedStopEndTime(booking),
+      durationMinutes: clampFixedDuration(booking.durationMinutes),
+    }),
+    placeId: booking.placeId,
+    place,
+    arrivalTime: booking.startTime,
+    departureTime: getFixedStopEndTime(booking),
+    durationMinutes: clampFixedDuration(booking.durationMinutes),
+    mealSlot: existingStop?.mealSlot ?? inferFixedMealSlot(place, booking.startTime),
+    fixedBooking: booking,
+    removedState: undefined,
+  };
+
+  const targetStartMins = getFixedStopStartMinutes(booking);
+
+  let morningEndIdx = 0;
+  let eveningStartIdx = remaining.length;
+  for (let i = 0; i < remaining.length; i++) {
+    const s = remaining[i];
+    if (!s.removedState && s.anchorKind === 'morning_start') {
+      morningEndIdx = i + 1;
+    }
+    if (!s.removedState && s.anchorKind === 'evening_return') {
+      eveningStartIdx = Math.min(eveningStartIdx, i);
+    }
+  }
+
+  let insertIdx = eveningStartIdx;
+  for (let i = morningEndIdx; i < eveningStartIdx; i++) {
+    const s = remaining[i];
+    if (s.removedState) continue;
+    const stopStartMins = s.fixedBooking
+      ? getFixedStopStartMinutes(s.fixedBooking)
+      : parseHHMMToMinutes(s.arrivalTime, 720);
+    if (stopStartMins > targetStartMins) {
+      insertIdx = i;
+      break;
+    }
+  }
+
+  const nextStops = [...remaining];
+  nextStops.splice(insertIdx, 0, fixedStop);
+  return recalculateDayTimes({ ...day, stops: nextStops }, config);
+}
+
 

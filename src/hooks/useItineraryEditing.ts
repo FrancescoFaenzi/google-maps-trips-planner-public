@@ -30,9 +30,12 @@ export interface PendingManualMove {
   kind: 'reorder' | 'move_to_day';
   sourceDayNumber: number;
   stopIndex: number;
+  placeId: string;
   placeTitle: string;
   targetStopIndex?: number;
   targetDayNumber?: number;
+  targetArrivalTime?: string;
+  targetDepartureTime?: string;
   violation: ClosedStopViolation;
   violationDayNumber: number;
 }
@@ -108,12 +111,22 @@ export function useItineraryEditing({
           tripConfigRef.current
         );
         if (violation) {
+          const previewDay = recalculateDayTimes(
+            { ...sourceDay, stops: nextStops },
+            tripConfigRef.current
+          );
+          const previewStop = previewDay.stops.find(
+            (s) => !s.removedState && !s.anchorKind && s.placeId === movedStop.placeId
+          );
           setPendingManualMove({
             kind: 'reorder',
             sourceDayNumber: dayNumber,
             stopIndex: fromStopIndex,
+            placeId: movedStop.place.id,
             placeTitle: movedStop.place.title,
             targetStopIndex: toStopIndex,
+            targetArrivalTime: previewStop?.arrivalTime,
+            targetDepartureTime: previewStop?.departureTime,
             violation,
             violationDayNumber: dayNumber,
           });
@@ -216,8 +229,11 @@ export function useItineraryEditing({
           kind: 'move_to_day',
           sourceDayNumber,
           stopIndex,
+          placeId: targetStop.place.id,
           placeTitle: targetStop.place.title,
           targetDayNumber,
+          targetArrivalTime: result.targetArrivalTime,
+          targetDepartureTime: result.targetDepartureTime,
           violation: result.violation,
           violationDayNumber: result.violationDayNumber ?? targetDayNumber,
         });
