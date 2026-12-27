@@ -9,6 +9,9 @@ import {
   X,
   ArrowRight,
   Plus,
+  Lock,
+  CalendarDays,
+  Unlock,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import {
@@ -43,6 +46,12 @@ import {
   countSightseeingStops,
   resolveEffectiveAnchors,
 } from '../utils/anchors';
+import {
+  getFixedStopEndTime,
+  getFixedStopsForDate,
+  getOutOfRangeFixedStops,
+  hydrateFixedStopPlace,
+} from '../utils/fixedStops';
 import { AnchorLocationPickerModal } from './AnchorLocationPickerModal';
 import { AnchorSlotTarget } from './DailyAnchorsPanel';
 import { StopAlternativeModal } from './StopAlternativeModal';
@@ -162,6 +171,12 @@ interface TripPlannerViewProps {
   ) => void;
   onRemoveHypothesisStop: (dayNumber: number, stopIndex: number) => void;
   onAdjustDuration: (dayNumber: number, stopIndex: number, deltaMinutes: number) => void;
+  onQuickLockStop?: (dayDateIso: string, stop: ItineraryStop, displayedStartTime?: string) => void;
+  onOpenFixedStopModal?: (
+    place: SavedPlace,
+    prefill?: { dateIso?: string; startTime?: string; durationMinutes?: number }
+  ) => void;
+  onUnlockFixedStop?: (placeId: string) => void;
   onVote: (placeId: string, memberId: string, vote: 'yes' | 'no' | 'neutral') => void;
   onSelectPlaceForMap: (place: SavedPlace) => void;
   onSwitchToMap: () => void;
@@ -217,6 +232,9 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
   onAddHypothesisToDay,
   onRemoveHypothesisStop,
   onAdjustDuration,
+  onQuickLockStop,
+  onOpenFixedStopModal,
+  onUnlockFixedStop,
   onVote,
   onSelectPlaceForMap,
   onSwitchToMap,
@@ -423,6 +441,16 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
   const activeDayTargetEnd = activeDay?.targetEndTime || dayEffective?.endTime || config.endTime;
   const activeDayTargetStart =
     activeDay?.targetStartTime || dayEffective?.startTime || config.startTime;
+
+  const outOfRangeFixedStops = useMemo(
+    () => getOutOfRangeFixedStops(config.fixedStops, config.startDate, config.endDate),
+    [config.fixedStops, config.startDate, config.endDate]
+  );
+
+  const activeDayFixedCount = useMemo(
+    () => (activeDay ? getFixedStopsForDate(config.fixedStops, activeDay.dateIso).length : 0),
+    [config.fixedStops, activeDay]
+  );
 
   useEffect(() => {
     setOpenRemoveMenuIdx(null);
@@ -743,6 +771,100 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
         </div>
       )}
 
+      {/* Out-of-Range Fixed/Booked Stops Banner (when trip dates shifted past a booked calendar date) */}
+      {outOfRangeFixedStops.length > 0 && (
+        <div
+          role="status"
+          className="mb-5 bg-indigo-50/75 border border-indigo-200 rounded-2xl p-4 shadow-2xs"
+        >
+          <div className="flex items-start gap-2.5">
+            <Lock className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+            <div className="flex-1 min-w-0 text-xs text-indigo-950">
+              <div className="font-bold text-sm text-indigo-950 mb-1">
+                {tx(
+                  `${outOfRangeFixedStops.length} ${
+                    outOfRangeFixedStops.length === 1
+                      ? 'tappa prenotata/fissata è fuori dalle date attuali del viaggio'
+                      : 'tappe prenotate/fissate sono fuori dalle date attuali del viaggio'
+                  }`,
+                  `${outOfRangeFixedStops.length} booked/fixed ${
+                    outOfRangeFixedStops.length === 1 ? 'stop is' : 'stops are'
+                  } outside the current trip dates`
+                )}
+              </div>
+              <p className="text-indigo-900/90 mb-2.5">
+                {tx(
+                  `Le tappe fissate restano ancorate alla loro data di calendario reale (${config.startDate} – ${config.endDate} attuale). Puoi spostarle su un giorno del viaggio o rimuovere il blocco:`,
+                  `Fixed stops stay anchored to their real calendar date (current trip: ${config.startDate} – ${config.endDate}). You can reassign them to a trip day or remove the lock:`
+                )}
+              </p>
+              <div className="space-y-2">
+                {outOfRangeFixedStops.map((fs) => {
+                  const fullPlace =
+                    allPlaces.find((p) => p.id === fs.placeId) || hydrateFixedStopPlace(fs);
+                  const endTime = getFixedStopEndTime(fs);
+                  return (
+                    <div
+                      key={fs.placeId}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white border border-indigo-200/80 rounded-xl px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-900 truncate">
+                          {fullPlace.title}
+                        </div>
+                        <div className="text-[11px] text-slate-600 font-mono tabular-nums flex items-center gap-1.5 flex-wrap">
+                          <span>{fs.dateIso}</span>
+                          <span className="text-slate-300">·</span>
+                          <span>
+                            {fs.startTime}–{endTime} ({fs.durationMinutes}m)
+                          </span>
+                          {fs.bookingNote && (
+                            <>
+                              <span className="text-slate-300">·</span>
+                              <span className="font-sans text-indigo-800 truncate">
+                                {fs.bookingNote}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onOpenFixedStopModal && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenFixedStopModal(fullPlace, {
+                                dateIso: activeDay?.dateIso || config.startDate,
+                                startTime: fs.startTime,
+                                durationMinutes: fs.durationMinutes,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer transition-colors"
+                          >
+                            <CalendarDays className="w-3 h-3" />
+                            <span>{tx('Sposta nel viaggio', 'Reassign date')}</span>
+                          </button>
+                        )}
+                        {onUnlockFixedStop && (
+                          <button
+                            type="button"
+                            onClick={() => onUnlockFixedStop(fs.placeId)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-semibold cursor-pointer transition-colors"
+                          >
+                            <Unlock className="w-3 h-3" />
+                            <span>{tx('Rimuovi blocco', 'Remove lock')}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* =====================================================================
           2. ITINERARY DAYS NAVIGATION & PER-DAY CUSTOMIZATION + TIMELINE
       ====================================================================== */}
@@ -1054,6 +1176,33 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
                       <span className="text-xs font-normal opacity-70 tabular-nums">
                         · {countSightseeingStops(day.stops)}
                       </span>
+                      {(() => {
+                        const dayFixedCount = getFixedStopsForDate(
+                          config.fixedStops,
+                          day.dateIso
+                        ).length;
+                        if (dayFixedCount === 0) return null;
+                        return (
+                          <span
+                            className={`inline-flex items-center gap-0.5 text-[10px] font-bold font-mono tabular-nums ${
+                              isSelected ? 'text-indigo-200' : 'text-indigo-700'
+                            }`}
+                            title={tx(
+                              `${dayFixedCount} ${
+                                dayFixedCount === 1
+                                  ? 'tappa prenotata/fissata'
+                                  : 'tappe prenotate/fissate'
+                              } in questo giorno`,
+                              `${dayFixedCount} booked/fixed ${
+                                dayFixedCount === 1 ? 'stop' : 'stops'
+                              } on this day`
+                            )}
+                          >
+                            <Lock className="w-2.5 h-2.5" />
+                            <span>{dayFixedCount}</span>
+                          </span>
+                        );
+                      })()}
                       {day.isCustomized && !canDropHere && (
                         <span
                           className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
@@ -1151,6 +1300,7 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
               isDayTimeWindowCustomized={isDayTimeWindowCustomized}
               dayPresetId={dayPresetId}
               dayFeedback={dayFeedback}
+              fixedStopsCountForDay={activeDayFixedCount}
               onResetDayOverride={onResetDayOverride}
               onOptimizeActiveDay={handleOptimizeActiveDay}
               onUpdateDayOverride={onUpdateDayOverride}
@@ -1238,13 +1388,15 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
 
                 return activeDay.stops.map((stop, stopIdx) => {
                   const isRemoved = Boolean(stop.removedState);
+                  const isFixedStop = Boolean(stop.fixedBooking);
                   const displaySightNumber = stopDisplayNumbers[stopIdx] || 0;
                   const isMovable =
                     !isRemoved &&
+                    !isFixedStop &&
                     stop.anchorKind !== 'morning_start' &&
                     stop.anchorKind !== 'evening_return';
                   const canMoveAcrossDays =
-                    !isRemoved && !stop.anchorKind && itineraries.length > 1;
+                    !isRemoved && !isFixedStop && !stop.anchorKind && itineraries.length > 1;
                   const canMoveUp =
                     isMovable && minMovableIdx >= 0 && stopIdx > minMovableIdx;
                   const canMoveDown =
@@ -1313,6 +1465,9 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
                       onRestoreReplacedStop={onRestoreReplacedStop}
                       onRemoveHypothesisStop={onRemoveHypothesisStop}
                       onAdjustDuration={onAdjustDuration}
+                      onQuickLockStop={onQuickLockStop}
+                      onOpenFixedStopModal={onOpenFixedStopModal}
+                      onUnlockFixedStop={onUnlockFixedStop}
                       onVerifyBookingPlaces={onVerifyBookingPlaces}
                       onSetManualBookingStatus={onSetManualBookingStatus}
                       onVote={onVote}

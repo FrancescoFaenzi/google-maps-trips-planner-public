@@ -4,6 +4,7 @@ import {
   getWeekdayFromIso,
   isPlaceOpenAnyTimeOnWeekday,
 } from './openingHours';
+import { getFixedStopsForDate, normalizeFixedStops } from './fixedStops';
 import {
   DEFAULT_DAILY_PACE_CONFIG,
   GroupDerivedProfile,
@@ -90,9 +91,18 @@ export function optimizeGroupTrip(
   config: TripConfig
 ): DayItinerary[] {
   const pools = buildEligiblePools(places, config, members);
-  if (pools.poolSource.length === 0) return [];
-
+  const allFixedStops = normalizeFixedStops(config.fixedStops);
   const dateIsos = resolveTripDateRange(config);
+  const dateSet = new Set(dateIsos);
+  const inRangeFixedStops = allFixedStops.filter((fs) => dateSet.has(fs.dateIso));
+
+  if (pools.poolSource.length === 0 && inRangeFixedStops.length === 0) return [];
+
+  const placesById = new Map<string, SavedPlace>();
+  for (const p of places) {
+    placesById.set(p.id, p);
+  }
+
   const daysCount = dateIsos.length;
   const discoveryMode = config.discoveryMode || 'balanced';
   const variationSeed = config.variationSeed || 0;
@@ -107,18 +117,34 @@ export function optimizeGroupTrip(
   const usageCount = new Map<string, number>();
   pools.poolSource.forEach((p) => usageCount.set(p.id, 0));
 
-  const anchors = buildDayAnchors(
-    pools.poolSource,
-    daysCount,
-    scoreMap,
-    globalRoutingProfile,
-    discoveryMode,
-    variationSeed
-  );
+  // Reserve every in-range fixed stop up front so it is never duplicated onto another day
+  const fixedPlaceIdSet = new Set<string>();
+  for (const fs of inRangeFixedStops) {
+    fixedPlaceIdSet.add(fs.placeId);
+    usageCount.set(fs.placeId, (usageCount.get(fs.placeId) || 0) + 1);
+  }
 
-  // Assign every Must-see place (that is NOT confirmed closed on all dates) to the best open day
+  const fallbackCenterAnchor = {
+    lat: config.destinationCenter?.lat ?? inRangeFixedStops[0]?.placeSnapshot.lat ?? 0,
+    lng: config.destinationCenter?.lng ?? inRangeFixedStops[0]?.placeSnapshot.lng ?? 0,
+    zoneHint: config.destination || 'Area',
+  };
+
+  const anchors =
+    pools.poolSource.length > 0
+      ? buildDayAnchors(
+          pools.poolSource,
+          daysCount,
+          scoreMap,
+          globalRoutingProfile,
+          discoveryMode,
+          variationSeed
+        )
+      : Array.from({ length: daysCount }, () => fallbackCenterAnchor);
+
+  // Assign every non-fixed Must-see place (that is NOT confirmed closed on all dates) to the best open day
   const mustSeePlaces = pools.poolSource.filter(
-    (p) => getPlaceVoteStatus(p, members) === 'must_see'
+    (p) => !fixedPlaceIdSet.has(p.id) && getPlaceVoteStatus(p, members) === 'must_see'
   );
   const dayMustSees: Array<SavedPlace[]> = Array.from({ length: daysCount }, () => []);
 
@@ -152,9 +178,10 @@ export function optimizeGroupTrip(
   for (let dayIdx = 0; dayIdx < daysCount; dayIdx++) {
     const dateIso = dateIsos[dayIdx];
     const eff = resolveEffectiveDayConfig(config, dateIso);
+    const dayFixedStops = getFixedStopsForDate(inRangeFixedStops, dateIso);
 
-    let anchor = anchors[dayIdx];
-    if (eff.travelMode !== config.travelMode) {
+    let anchor = anchors[dayIdx] || fallbackCenterAnchor;
+    if (eff.travelMode !== config.travelMode && pools.poolSource.length > 0) {
       const customProfile = getRoutingProfile(eff.travelMode, eff.allowedTransitOptions);
       const customAnchors = buildDayAnchors(
         pools.poolSource,
@@ -169,6 +196,12 @@ export function optimizeGroupTrip(
       }
     }
 
+    // If this day has fixed stops and no custom anchor override, bias the zone anchor slightly toward the first fixed stop
+    if (dayFixedStops.length > 0 && pools.poolSource.length === 0) {
+      const firstFixed = placesById.get(dayFixedStops[0].placeId) || dayFixedStops[0].placeSnapshot;
+      anchor = { lat: firstFixed.lat, lng: firstFixed.lng, zoneHint: firstFixed.title };
+    }
+
     const dayPlan = buildSingleDayItinerary({
       dayIdx,
       dateIso,
@@ -178,6 +211,8 @@ export function optimizeGroupTrip(
       scoreMap,
       usageCount,
       guaranteedMustSees: dayMustSees[dayIdx],
+      fixedStops: dayFixedStops,
+      placesById,
     });
 
     dayItineraries.push(dayPlan);
@@ -187,8 +222,8 @@ export function optimizeGroupTrip(
 }
 
 /**
- * Re-optimizes ONLY a single day (targetDayIndex), keeping all other days completely frozen
- * and preventing duplicates with stops already scheduled on other days.
+ * Re-optimizes ONLY a single day (targetDayIndex), keeping all other days completely frozen,
+ * preserving all fixed/booked stops on that date, and preventing duplicates with stops already scheduled on other days.
  */
 export function optimizeSingleDay(
   places: SavedPlace[],
@@ -202,11 +237,19 @@ export function optimizeSingleDay(
   }
 
   const pools = buildEligiblePools(places, config, members);
-  if (pools.poolSource.length === 0) return currentItineraries;
-
+  const allFixedStops = normalizeFixedStops(config.fixedStops);
   const targetDay = currentItineraries[targetDayIndex];
   const dateIsos = resolveTripDateRange(config);
   const dateIso = targetDay.dateIso || dateIsos[targetDayIndex] || getTodayIso();
+  const dayFixedStops = getFixedStopsForDate(allFixedStops, dateIso);
+
+  if (pools.poolSource.length === 0 && dayFixedStops.length === 0) return currentItineraries;
+
+  const placesById = new Map<string, SavedPlace>();
+  for (const p of places) {
+    placesById.set(p.id, p);
+  }
+
   const eff = resolveEffectiveDayConfig(config, dateIso);
   const discoveryMode = config.discoveryMode || 'balanced';
   const routingProfile = getRoutingProfile(eff.travelMode, eff.allowedTransitOptions);
@@ -217,7 +260,7 @@ export function optimizeSingleDay(
     scoreMap.set(p.id, computeGroupScore(p, members, discoveryMode, groupProfile));
   }
 
-  // Mark all sightseeing places used in OTHER days as already used so Day X doesn't duplicate them
+  // Mark all sightseeing places used in OTHER days + ALL fixed stops as already reserved
   const usageCount = new Map<string, number>();
   pools.poolSource.forEach((p) => usageCount.set(p.id, 0));
   currentItineraries.forEach((day, idx) => {
@@ -228,24 +271,40 @@ export function optimizeSingleDay(
     });
   });
 
-  // Preserve unscheduled Must-see places that are open on this weekday
+  const fixedPlaceIdSet = new Set<string>();
+  for (const fs of allFixedStops) {
+    fixedPlaceIdSet.add(fs.placeId);
+    usageCount.set(fs.placeId, (usageCount.get(fs.placeId) || 0) + 1);
+  }
+
+  // Preserve unscheduled non-fixed Must-see places that are open on this weekday
   const weekday = getWeekdayFromIso(dateIso);
   const openUnscheduledMustSees = pools.poolSource.filter(
     (p) =>
+      !fixedPlaceIdSet.has(p.id) &&
       getPlaceVoteStatus(p, members) === 'must_see' &&
       (usageCount.get(p.id) || 0) === 0 &&
       isPlaceOpenAnyTimeOnWeekday(p, weekday) !== 'closed'
   );
 
-  const anchors = buildDayAnchors(
-    pools.poolSource,
-    Math.max(1, currentItineraries.length),
-    scoreMap,
-    routingProfile,
-    discoveryMode,
-    eff.variationSeed
-  );
-  const anchor = anchors[targetDayIndex] || anchors[0];
+  const fallbackCenterAnchor = {
+    lat: config.destinationCenter?.lat ?? dayFixedStops[0]?.placeSnapshot.lat ?? 0,
+    lng: config.destinationCenter?.lng ?? dayFixedStops[0]?.placeSnapshot.lng ?? 0,
+    zoneHint: config.destination || 'Area',
+  };
+
+  const anchors =
+    pools.poolSource.length > 0
+      ? buildDayAnchors(
+          pools.poolSource,
+          Math.max(1, currentItineraries.length),
+          scoreMap,
+          routingProfile,
+          discoveryMode,
+          eff.variationSeed
+        )
+      : [fallbackCenterAnchor];
+  const anchor = anchors[targetDayIndex] || anchors[0] || fallbackCenterAnchor;
 
   const updatedDay = buildSingleDayItinerary({
     dayIdx: targetDayIndex,
@@ -256,6 +315,8 @@ export function optimizeSingleDay(
     scoreMap,
     usageCount,
     guaranteedMustSees: openUnscheduledMustSees,
+    fixedStops: dayFixedStops,
+    placesById,
   });
 
   return currentItineraries.map((day, idx) => (idx === targetDayIndex ? updatedDay : day));

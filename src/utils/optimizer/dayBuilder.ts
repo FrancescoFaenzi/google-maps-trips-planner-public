@@ -1,5 +1,11 @@
-import { DayItinerary, SavedPlace } from '../../types/trip';
+import { DayItinerary, FixedStopBooking, SavedPlace } from '../../types/trip';
 import { anchorLocationToSavedPlace } from '../anchors';
+import {
+  getFixedStopEndMinutes,
+  getFixedStopStartMinutes,
+  hydrateFixedStopPlace,
+  inferFixedMealSlot,
+} from '../fixedStops';
 import { DEFAULT_START_TIME, normalizeTimeWindow } from '../timeWindow';
 import {
   TimeSlotKind,
@@ -43,6 +49,21 @@ function minutesToTime(totalMins: number): string {
   return formatMinutesClock(totalMins);
 }
 
+function getMealTargetRange(
+  slot: 'breakfast' | 'lunch' | 'aperitivo' | 'dinner'
+): [number, number] {
+  switch (slot) {
+    case 'breakfast':
+      return [420, 645];
+    case 'lunch':
+      return [705, 900];
+    case 'aperitivo':
+      return [1005, 1140];
+    case 'dinner':
+      return [1140, 1365];
+  }
+}
+
 export function buildSingleDayItinerary(params: {
   dayIdx: number;
   dateIso: string;
@@ -52,6 +73,8 @@ export function buildSingleDayItinerary(params: {
   scoreMap: Map<string, number>;
   usageCount: Map<string, number>;
   guaranteedMustSees?: SavedPlace[];
+  fixedStops?: FixedStopBooking[];
+  placesById?: Map<string, SavedPlace>;
 }): DayItinerary {
   const {
     dayIdx,
@@ -62,12 +85,52 @@ export function buildSingleDayItinerary(params: {
     scoreMap,
     usageCount,
     guaranteedMustSees = [],
+    fixedStops = [],
+    placesById,
   } = params;
   const weekday = getWeekdayFromIso(dateIso);
   const pace = eff.dailyPaceConfig;
   const variationSeed = eff.variationSeed;
   const routingProfile = getRoutingProfile(eff.travelMode, eff.allowedTransitOptions);
   const todayChosenIds = new Set<string>();
+
+  // Resolve and sort today's locked/booked stops chronologically
+  const sortedFixedEntries = [...fixedStops]
+    .sort((a, b) => getFixedStopStartMinutes(a) - getFixedStopStartMinutes(b))
+    .map((booking) => {
+      const place = hydrateFixedStopPlace(booking, placesById);
+      const mealSlot = inferFixedMealSlot(place, booking.startTime);
+      const cls = classifyPlaceType(place);
+      return { booking, place, mealSlot, cls };
+    });
+
+  // Reserve all fixed stops for today so they are never picked as free stops
+  let fixedMuseumsCount = 0;
+  let fixedMonumentsCount = 0;
+  let fixedNatureCount = 0;
+  let fixedShopsCount = 0;
+  let fixedCafesCount = 0;
+  let fixedRestaurantsCount = 0;
+  let fixedBarsCount = 0;
+  let hasFixedBreakfast = false;
+  let hasFixedLunch = false;
+  let hasFixedAperitivo = false;
+  let hasFixedDinner = false;
+
+  for (const entry of sortedFixedEntries) {
+    todayChosenIds.add(entry.place.id);
+    if (entry.mealSlot === 'breakfast') hasFixedBreakfast = true;
+    if (entry.mealSlot === 'lunch') hasFixedLunch = true;
+    if (entry.mealSlot === 'aperitivo') hasFixedAperitivo = true;
+    if (entry.mealSlot === 'dinner') hasFixedDinner = true;
+    if (entry.cls.isCafe) fixedCafesCount++;
+    else if (entry.cls.isRestaurant) fixedRestaurantsCount++;
+    else if (entry.cls.isBar) fixedBarsCount++;
+    else if (entry.cls.isMuseum) fixedMuseumsCount++;
+    else if (entry.cls.isNature) fixedNatureCount++;
+    else if (entry.cls.isShop) fixedShopsCount++;
+    else if (entry.cls.isMonument) fixedMonumentsCount++;
+  }
 
   const pickFromPool = (
     pool: SavedPlace[],
@@ -172,7 +235,11 @@ export function buildSingleDayItinerary(params: {
     let placed = false;
 
     if (cls.isCafe) {
-      if (!breakfastCafe && checkPlaceSlotAvailability(ms, weekday, 'breakfast') !== 'closed') {
+      if (
+        !breakfastCafe &&
+        !hasFixedBreakfast &&
+        checkPlaceSlotAvailability(ms, weekday, 'breakfast') !== 'closed'
+      ) {
         breakfastCafe = ms;
         placed = true;
       } else if (checkPlaceSlotAvailability(ms, weekday, 'afternoon') !== 'closed') {
@@ -180,10 +247,18 @@ export function buildSingleDayItinerary(params: {
         placed = true;
       }
     } else if (cls.isRestaurant) {
-      if (!mustSeeLunch && checkPlaceSlotAvailability(ms, weekday, 'lunch') !== 'closed') {
+      if (
+        !mustSeeLunch &&
+        !hasFixedLunch &&
+        checkPlaceSlotAvailability(ms, weekday, 'lunch') !== 'closed'
+      ) {
         mustSeeLunch = ms;
         placed = true;
-      } else if (!mustSeeDinner && checkPlaceSlotAvailability(ms, weekday, 'dinner') !== 'closed') {
+      } else if (
+        !mustSeeDinner &&
+        !hasFixedDinner &&
+        checkPlaceSlotAvailability(ms, weekday, 'dinner') !== 'closed'
+      ) {
         mustSeeDinner = ms;
         placed = true;
       } else if (
@@ -194,7 +269,11 @@ export function buildSingleDayItinerary(params: {
         placed = true;
       }
     } else if (cls.isBar) {
-      if (!mustSeeAperitivo && checkPlaceSlotAvailability(ms, weekday, 'aperitivo') !== 'closed') {
+      if (
+        !mustSeeAperitivo &&
+        !hasFixedAperitivo &&
+        checkPlaceSlotAvailability(ms, weekday, 'aperitivo') !== 'closed'
+      ) {
         mustSeeAperitivo = ms;
         placed = true;
       } else if (checkPlaceSlotAvailability(ms, weekday, 'evening') !== 'closed') {
@@ -229,10 +308,10 @@ export function buildSingleDayItinerary(params: {
   }
 
   // 1. Breakfast & Cafes
-  const usedCafesCount = (breakfastCafe ? 1 : 0) + afternoonCafes.length;
+  const usedCafesCount = (breakfastCafe ? 1 : 0) + afternoonCafes.length + fixedCafesCount;
   const remCafesTotal = Math.max(0, pace.cafesPerDay - usedCafesCount);
   if (remCafesTotal > 0) {
-    if (eff.includeBreakfastWindow && !breakfastCafe) {
+    if (eff.includeBreakfastWindow && !breakfastCafe && !hasFixedBreakfast) {
       const bPicked = pickFromPool(pools.cafePool, 1, anchor.lat, anchor.lng, 'breakfast');
       if (bPicked[0]) breakfastCafe = bPicked[0];
       const remAfterBreakfast = remCafesTotal - (bPicked[0] ? 1 : 0);
@@ -248,18 +327,19 @@ export function buildSingleDayItinerary(params: {
     }
   }
 
-  const msMuseumsCount = [...morningActivities, ...afternoonActivities].filter((x) =>
-    classifyPlaceType(x.place).isMuseum
-  ).length;
-  const msMonumentsCount = [...morningActivities, ...afternoonActivities].filter((x) =>
-    classifyPlaceType(x.place).isMonument
-  ).length;
-  const msNatureCount = [...morningActivities, ...afternoonActivities].filter((x) =>
-    classifyPlaceType(x.place).isNature
-  ).length;
-  const msShopsCount = [...morningActivities, ...afternoonActivities].filter((x) =>
-    classifyPlaceType(x.place).isShop
-  ).length;
+  const msMuseumsCount =
+    [...morningActivities, ...afternoonActivities].filter((x) => classifyPlaceType(x.place).isMuseum)
+      .length + fixedMuseumsCount;
+  const msMonumentsCount =
+    [...morningActivities, ...afternoonActivities].filter(
+      (x) => classifyPlaceType(x.place).isMonument
+    ).length + fixedMonumentsCount;
+  const msNatureCount =
+    [...morningActivities, ...afternoonActivities].filter((x) => classifyPlaceType(x.place).isNature)
+      .length + fixedNatureCount;
+  const msShopsCount =
+    [...morningActivities, ...afternoonActivities].filter((x) => classifyPlaceType(x.place).isShop)
+      .length + fixedShopsCount;
 
   // 2. Sightseeing stops split slot-first into Morning vs Afternoon
   const needMuseums = Math.max(0, pace.museumsPerDay - msMuseumsCount);
@@ -365,9 +445,12 @@ export function buildSingleDayItinerary(params: {
   const extraDiningPlaces: SavedPlace[] = [...mustSeeExtraDining];
 
   const prePlacedRestaurants =
-    (lunchPlace ? 1 : 0) + (dinnerPlace ? 1 : 0) + extraDiningPlaces.length;
+    (lunchPlace ? 1 : 0) +
+    (dinnerPlace ? 1 : 0) +
+    extraDiningPlaces.length +
+    fixedRestaurantsCount;
   let remainingRestaurants = Math.max(0, pace.restaurantsPerDay - prePlacedRestaurants);
-  if (!lunchPlace && remainingRestaurants > 0 && eff.includeLunchWindow) {
+  if (!lunchPlace && !hasFixedLunch && remainingRestaurants > 0 && eff.includeLunchWindow) {
     const picked = pickFromPool(
       pools.restaurantPool,
       1,
@@ -401,10 +484,10 @@ export function buildSingleDayItinerary(params: {
 
   let aperitivoPlace: SavedPlace | null = mustSeeAperitivo;
   const eveningBars: SavedPlace[] = [...mustSeeEveningBars];
-  const prePlacedBars = (aperitivoPlace ? 1 : 0) + eveningBars.length;
+  const prePlacedBars = (aperitivoPlace ? 1 : 0) + eveningBars.length + fixedBarsCount;
   const remBarsNeeded = Math.max(0, pace.barsPerDay - prePlacedBars);
   if (remBarsNeeded > 0) {
-    if (eff.includeAperitivoWindow && !aperitivoPlace) {
+    if (eff.includeAperitivoWindow && !aperitivoPlace && !hasFixedAperitivo) {
       const pickedApe = pickFromPool(
         pools.barPool,
         1,
@@ -447,7 +530,7 @@ export function buildSingleDayItinerary(params: {
   const dinnerSearchLng = endAnchorLoc
     ? dinnerAnchorBase.lng * 0.72 + endAnchorLoc.lng * 0.28
     : dinnerAnchorBase.lng;
-  if (!dinnerPlace && remainingRestaurants > 0 && eff.includeDinnerWindow) {
+  if (!dinnerPlace && !hasFixedDinner && remainingRestaurants > 0 && eff.includeDinnerWindow) {
     const picked = pickFromPool(
       pools.restaurantPool,
       1,
@@ -475,6 +558,7 @@ export function buildSingleDayItinerary(params: {
 
   // 8. Assemble chronological sequence
   const estimateItemDwell = (item: PlannedItem): number => {
+    if (item.fixedBooking) return item.fixedBooking.durationMinutes;
     if (typeof item.customDurationMinutes === 'number') return item.customDurationMinutes;
     if (item.explicitSlot === 'breakfast') {
       return eff.groupPace === 'relaxed' ? 50 : eff.groupPace === 'packed' ? 30 : 40;
@@ -535,7 +619,7 @@ export function buildSingleDayItinerary(params: {
     });
   });
 
-  if (baseSightseeingSequence.length === 0) {
+  if (baseSightseeingSequence.length === 0 && sortedFixedEntries.length === 0) {
     const totalRequested =
       pace.museumsPerDay +
       pace.monumentsPerDay +
@@ -561,7 +645,7 @@ export function buildSingleDayItinerary(params: {
     }
   }
 
-  // Build final sequence including Morning Start, optional Midday Break, and Evening Return
+  // Build final sequence including Morning Start, Fixed Stops, optional Midday Break, and Evening Return
   const plannedSequence: PlannedItem[] = [];
   if (startAnchorLoc) {
     plannedSequence.push({
@@ -572,7 +656,198 @@ export function buildSingleDayItinerary(params: {
     });
   }
 
-  if (activeMiddayBreak && activeMiddayBreak.location && breakTargetMins !== null) {
+  if (sortedFixedEntries.length > 0) {
+    // Time-slotted window placement around hard-locked fixed stops
+    interface FreeWindow {
+      startMins: number;
+      endMins: number;
+      startCoord: { lat: number; lng: number };
+      endCoord?: { lat: number; lng: number };
+      items: PlannedItem[];
+      usedMins: number;
+    }
+
+    const fixedPlannedItems: PlannedItem[] = sortedFixedEntries.map((entry) => ({
+      place: entry.place,
+      explicitSlot: entry.mealSlot,
+      fixedBooking: entry.booking,
+      customDurationMinutes: entry.booking.durationMinutes,
+      customLabel: `Prenotazione fissa (${entry.booking.durationMinutes}m)`,
+    }));
+
+    const windows: FreeWindow[] = [];
+    let cursorStart = startMins;
+    let cursorCoord: { lat: number; lng: number } = startAnchorLoc
+      ? { lat: startAnchorLoc.lat, lng: startAnchorLoc.lng }
+      : { lat: anchor.lat, lng: anchor.lng };
+
+    for (let i = 0; i < sortedFixedEntries.length; i++) {
+      const entry = sortedFixedEntries[i];
+      const fStart = getFixedStopStartMinutes(entry.booking);
+      const fEnd = getFixedStopEndMinutes(entry.booking);
+      windows.push({
+        startMins: cursorStart,
+        endMins: fStart,
+        startCoord: cursorCoord,
+        endCoord: { lat: entry.place.lat, lng: entry.place.lng },
+        items: [],
+        usedMins: 0,
+      });
+      cursorStart = Math.max(cursorStart, fEnd);
+      cursorCoord = { lat: entry.place.lat, lng: entry.place.lng };
+    }
+    windows.push({
+      startMins: cursorStart,
+      endMins,
+      startCoord: cursorCoord,
+      endCoord: endAnchorLoc ? { lat: endAnchorLoc.lat, lng: endAnchorLoc.lng } : undefined,
+      items: [],
+      usedMins: 0,
+    });
+
+    // Optional midday break: insert into a window only if its target slot doesn't overlap a fixed stop
+    if (activeMiddayBreak && activeMiddayBreak.location && breakTargetMins !== null) {
+      const breakEndMins = breakTargetMins + activeMiddayBreak.durationMinutes;
+      const overlapsFixed = sortedFixedEntries.some((entry) => {
+        const fs = getFixedStopStartMinutes(entry.booking);
+        const fe = getFixedStopEndMinutes(entry.booking);
+        return breakTargetMins < fe && fs < breakEndMins;
+      });
+      if (!overlapsFixed) {
+        let bestBreakWinIdx = -1;
+        let bestBreakDelta = Infinity;
+        windows.forEach((w, idx) => {
+          const capacity = w.endMins - w.startMins;
+          if (capacity < activeMiddayBreak.durationMinutes + 15) return;
+          const mid = (w.startMins + w.endMins) / 2;
+          const delta = Math.abs(mid - breakTargetMins);
+          if (delta < bestBreakDelta) {
+            bestBreakDelta = delta;
+            bestBreakWinIdx = idx;
+          }
+        });
+        if (bestBreakWinIdx >= 0) {
+          windows[bestBreakWinIdx].items.push({
+            place: anchorLocationToSavedPlace(activeMiddayBreak.location, 'midday_break'),
+            anchorKind: 'midday_break',
+            customDurationMinutes: activeMiddayBreak.durationMinutes,
+            customLabel: `Sosta intermedia (${activeMiddayBreak.durationMinutes}m · target ${activeMiddayBreak.targetTime})`,
+          });
+          windows[bestBreakWinIdx].usedMins += activeMiddayBreak.durationMinutes + 15;
+        }
+      }
+    }
+
+    const freeItemsOrdered = [...baseSightseeingSequence];
+
+    for (const item of freeItemsOrdered) {
+      const dwell = estimateItemDwell(item);
+      const itemCost = dwell + 16; // dwell + conservative transit buffer
+      const openIntervals = getDayOpenIntervals(item.place, weekday);
+
+      let bestWinIdx = -1;
+      let bestWinScore = -Infinity;
+
+      for (let wIdx = 0; wIdx < windows.length; wIdx++) {
+        const w = windows[wIdx];
+        const remaining = w.endMins - w.startMins - w.usedMins;
+        // Require enough room (leaving buffer for transit to the next fixed stop)
+        const transitBuffer = w.endCoord ? 15 : 0;
+        if (remaining < dwell + transitBuffer) continue;
+
+        let score = 0;
+
+        // Meal slot temporal affinity
+        if (item.explicitSlot) {
+          const [mStart, mEnd] = getMealTargetRange(item.explicitSlot);
+          const overlap = Math.min(w.endMins, mEnd) - Math.max(w.startMins, mStart);
+          if (overlap < Math.min(35, dwell * 0.5)) continue;
+          score += overlap * 3;
+        } else {
+          // Verify opening hours compatibility with this window when published
+          if (openIntervals && openIntervals.length > 0) {
+            const fitsOpen = openIntervals.some(
+              ([o, c]) => Math.max(o, w.startMins) + Math.min(dwell, 45) <= Math.min(c, w.endMins)
+            );
+            if (!fitsOpen) continue;
+            score += 40;
+          }
+          // Balance remaining headroom across windows
+          score += Math.min(180, remaining) * 0.25;
+        }
+
+        // Geographic affinity to window start/end anchors
+        const distFromStart = calculateDistanceMeters(
+          w.startCoord.lat,
+          w.startCoord.lng,
+          item.place.lat,
+          item.place.lng
+        );
+        const distToEnd = w.endCoord
+          ? calculateDistanceMeters(item.place.lat, item.place.lng, w.endCoord.lat, w.endCoord.lng)
+          : distFromStart;
+        score -= (distFromStart + distToEnd) / 220;
+
+        if (score > bestWinScore) {
+          bestWinScore = score;
+          bestWinIdx = wIdx;
+        }
+      }
+
+      if (bestWinIdx >= 0) {
+        windows[bestWinIdx].items.push(item);
+        windows[bestWinIdx].usedMins += itemCost;
+      } else {
+        // Free item couldn't fit any window around today's bookings -> release usageCount for other days
+        const prevCount = usageCount.get(item.place.id) || 0;
+        if (prevCount > 0) {
+          usageCount.set(item.place.id, prevCount - 1);
+        }
+      }
+    }
+
+    // Route each window geographically and interleave with fixed stops
+    for (let wIdx = 0; wIdx < windows.length; wIdx++) {
+      const w = windows[wIdx];
+      if (w.items.length > 0) {
+        const breakfasts = w.items.filter((it) => it.explicitSlot === 'breakfast');
+        const lunches = w.items.filter((it) => it.explicitSlot === 'lunch');
+        const middayBreaks = w.items.filter((it) => it.anchorKind === 'midday_break');
+        const aperitivos = w.items.filter((it) => it.explicitSlot === 'aperitivo');
+        const dinners = w.items.filter((it) => it.explicitSlot === 'dinner');
+        const lateBars = w.items.filter(
+          (it) => !it.explicitSlot && !it.anchorKind && it.customLabel?.includes('Dopocena')
+        );
+        const regularSights = w.items.filter(
+          (it) =>
+            !it.explicitSlot && !it.anchorKind && !it.customLabel?.includes('Dopocena')
+        );
+
+        const routedSights = adjustBlockForClosingTimes(
+          optimizeBlockRoute(regularSights, w.startCoord, w.endCoord),
+          weekday
+        );
+
+        // Keep natural chronological order inside each window
+        const orderedWindowItems: PlannedItem[] = [
+          ...breakfasts,
+          ...(w.startMins < 780 ? routedSights : []),
+          ...lunches,
+          ...middayBreaks,
+          ...(w.startMins >= 780 ? routedSights : []),
+          ...aperitivos,
+          ...dinners,
+          ...lateBars,
+        ];
+
+        plannedSequence.push(...orderedWindowItems);
+      }
+
+      if (wIdx < fixedPlannedItems.length) {
+        plannedSequence.push(fixedPlannedItems[wIdx]);
+      }
+    }
+  } else if (activeMiddayBreak && activeMiddayBreak.location && breakTargetMins !== null) {
     const breakLoc = activeMiddayBreak.location;
     const breakResumeMins = breakTargetMins + activeMiddayBreak.durationMinutes;
 
@@ -733,7 +1008,7 @@ export function buildSingleDayItinerary(params: {
     });
   }
 
-  // 9. Simulate, trim to fit endTime, and enforce strict zero out-of-hours guarantee
+  // 9. Simulate, trim to fit fixed barriers & endTime, and enforce strict zero out-of-hours guarantee
   const mustSeeIdSet = new Set(guaranteedMustSees.map((p) => p.id));
   const { workingSeq, sim, trimmedStopsCount } = trimAndRepairDayTimeline({
     plannedSequence,
@@ -751,6 +1026,7 @@ export function buildSingleDayItinerary(params: {
   const { stops, totalDist, totalTransitMins, finalMins } = sim;
   const dayColor = DAY_COLORS[dayIdx % DAY_COLORS.length];
   const mainSight =
+    workingSeq.find((s) => Boolean(s.fixedBooking))?.place ||
     workingSeq.find((s) => !s.explicitSlot && !s.anchorKind)?.place ||
     stops.find((s) => !s.anchorKind)?.place ||
     stops[0]?.place;

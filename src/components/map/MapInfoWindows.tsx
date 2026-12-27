@@ -10,6 +10,7 @@ import {
   Globe,
   Home,
   Loader2,
+  Lock,
   MapPinPlus,
   RefreshCw,
   Sparkles,
@@ -17,12 +18,14 @@ import {
 } from 'lucide-react';
 import {
   AnchorLocation,
+  FixedStopBooking,
   GroupMember,
   MapListSource,
   OpeningPeriod,
   PlaceRole,
   SavedPlace,
 } from '../../types/trip';
+import { findFixedStopByPlaceId, getFixedStopEndTime } from '../../utils/fixedStops';
 import {
   RouteVisualSegment,
   getFallbackReasonLabel,
@@ -125,6 +128,8 @@ interface MapInfoWindowsProps {
   onChangePlaceRole: (placeId: string, newRole: PlaceRole) => void;
   onVote: (placeId: string, memberId: string, vote: 'yes' | 'no' | 'neutral') => void;
   onJumpToItineraryStop: (dayNumber: number, placeId: string) => void;
+  fixedStops?: FixedStopBooking[];
+  onOpenFixedStopModal?: (place: SavedPlace) => void;
   globalBaseLocation?: AnchorLocation | null;
   onSetPlaceAsGlobalBase?: (place: SavedPlace) => void;
   inlineMustSeeState: InlineMustSeeState | null;
@@ -157,6 +162,8 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
   onChangePlaceRole,
   onVote,
   onJumpToItineraryStop,
+  fixedStops = [],
+  onOpenFixedStopModal,
   globalBaseLocation,
   onSetPlaceAsGlobalBase,
   inlineMustSeeState,
@@ -799,6 +806,49 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
                   </div>
                 );
               })()}
+
+            {/* Fixed / Booked stop lock action */}
+            {onOpenFixedStopModal && !selectedPlace.needsGeocoding && (() => {
+              const existingFixed = findFixedStopByPlaceId(fixedStops, selectedPlace.id);
+              const fixedEnd = existingFixed ? getFixedStopEndTime(existingFixed) : null;
+              return (
+                <div className="mt-2 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-semibold text-slate-500">
+                      {tx('Prenotazione:', 'Booking lock:')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onOpenFixedStopModal(selectedPlace)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-md border cursor-pointer transition-colors ${
+                        existingFixed
+                          ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
+                          : 'bg-white text-slate-800 border-slate-300 hover:border-indigo-400 hover:bg-indigo-50/70 hover:text-indigo-900'
+                      }`}
+                    >
+                      <Lock className="w-3 h-3 shrink-0" />
+                      <span>
+                        {existingFixed
+                          ? tx('Già prenotata · Modifica', 'Booked · Edit')
+                          : tx('Fissa / Prenota tappa', 'Lock / Book stop')}
+                      </span>
+                    </button>
+                  </div>
+                  {existingFixed && fixedEnd && (
+                    <div className="rounded-md bg-indigo-50/80 border border-indigo-200 px-2 py-1 text-[10px] text-indigo-950 font-mono tabular-nums">
+                      <span>
+                        {existingFixed.dateIso} · {existingFixed.startTime}–{fixedEnd} ({existingFixed.durationMinutes}m)
+                      </span>
+                      {existingFixed.bookingNote && (
+                        <div className="font-sans text-indigo-800 truncate mt-0.5">
+                          {existingFixed.bookingNote}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Set as Global Stay Base shortcut (updates Itinerary global base & preserves per-day overrides) */}
             {onSetPlaceAsGlobalBase && !selectedPlace.needsGeocoding && (() => {

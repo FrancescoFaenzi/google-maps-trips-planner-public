@@ -4,6 +4,7 @@ import {
   ArrowRight,
   ArrowRightLeft,
   CalendarDays,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -14,13 +15,16 @@ import {
   Home,
   Layers,
   Loader2,
+  Lock,
   MapPin,
+  Pencil,
   RefreshCw,
   Star,
   Sunrise,
   Ticket,
   Trash2,
   Undo2,
+  Unlock,
   X,
 } from 'lucide-react';
 import {
@@ -41,6 +45,7 @@ import {
   resolveEffectiveBookingInfo,
   resolvePlacePrimaryLink,
 } from '../../utils/bookingVerification';
+import { getFixedStopEndTime } from '../../utils/fixedStops';
 import { getOpeningStatusBadge, getStopCategoryBadge } from './StopBadges';
 import { ItineraryLegConnector } from './ItineraryLegConnector';
 import {
@@ -97,6 +102,12 @@ interface StopTimelineCardProps {
   onRestoreReplacedStop: (dayNumber: number, stopIndex: number) => void;
   onRemoveHypothesisStop: (dayNumber: number, stopIndex: number) => void;
   onAdjustDuration: (dayNumber: number, stopIndex: number, deltaMinutes: number) => void;
+  onQuickLockStop?: (dayDateIso: string, stop: ItineraryStop, displayedStartTime?: string) => void;
+  onOpenFixedStopModal?: (
+    place: SavedPlace,
+    prefill?: { dateIso?: string; startTime?: string; durationMinutes?: number }
+  ) => void;
+  onUnlockFixedStop?: (placeId: string) => void;
   onVerifyBookingPlaces: (places: SavedPlace[], forceRefresh?: boolean) => void;
   onSetManualBookingStatus: (
     place: SavedPlace,
@@ -149,6 +160,9 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
   onRestoreReplacedStop,
   onRemoveHypothesisStop,
   onAdjustDuration,
+  onQuickLockStop,
+  onOpenFixedStopModal,
+  onUnlockFixedStop,
   onVerifyBookingPlaces,
   onSetManualBookingStatus,
   onVote,
@@ -312,6 +326,12 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
 
   const stopVoteStatus = getPlaceVoteStatus(masterPlace, members);
   const isStopMustSee = stopVoteStatus === 'must_see';
+  const fixedBooking = !anchorMeta ? stop.fixedBooking : undefined;
+  const isFixedStop = Boolean(fixedBooking);
+  const effectiveFixedConflictMins = isFixedStop
+    ? Math.max(liveEntry?.fixedConflictMinutes ?? 0, stop.fixedConflictMinutes ?? 0)
+    : 0;
+  const fixedEndTime = fixedBooking ? getFixedStopEndTime(fixedBooking) : null;
 
   const bookingInfo = !anchorMeta ? resolveEffectiveBookingInfo(stop.place, bookingCache) : null;
   const v = bookingInfo?.verification;
@@ -517,6 +537,8 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
               ? `border-dashed border-amber-300 bg-amber-50/35 ${
                   stop.overlapsWithStopTitle ? 'ml-4 sm:ml-8 mt-2' : ''
                 }`
+              : isFixedStop
+              ? 'border-indigo-300 bg-indigo-50/20'
               : stop.openingStatus === 'closed'
               ? 'border-rose-300 bg-rose-50/20'
               : isStopMustSee
@@ -599,6 +621,42 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                 </div>
               )}
 
+              {isFixedStop && fixedBooking && fixedEndTime && (
+                <div className="mb-1.5 flex items-center gap-2 flex-wrap text-[11px]">
+                  <span className="inline-flex items-center gap-1 font-bold text-indigo-900">
+                    <Lock className="w-3 h-3 text-indigo-600 shrink-0" />
+                    <span>{tx('Già prenotata · Orario fisso', 'Already booked · Fixed slot')}</span>
+                  </span>
+                  <span className="text-slate-300">·</span>
+                  <span className="font-mono font-semibold text-indigo-800 tabular-nums">
+                    {fixedBooking.startTime}–{fixedEndTime} ({fixedBooking.durationMinutes}m)
+                  </span>
+                  {fixedBooking.bookingNote && (
+                    <>
+                      <span className="text-slate-300">·</span>
+                      <span className="text-indigo-800 font-medium truncate max-w-[260px]">
+                        {fixedBooking.bookingNote}
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {isFixedStop && fixedBooking && effectiveFixedConflictMins > 0 && (
+                <div
+                  role="alert"
+                  className="mb-2 rounded-lg bg-amber-50 border border-amber-300 px-2.5 py-1.5 text-[11px] text-amber-950 flex items-start gap-1.5"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    {tx(
+                      `Attenzione: arrivo stimato in ritardo di +${effectiveFixedConflictMins} min rispetto all'orario fissato (${fixedBooking.startTime}). Riduci la durata o sposta una tappa precedente.`,
+                      `Heads up: estimated arrival is +${effectiveFixedConflictMins} min late for the locked time (${fixedBooking.startTime}). Shorten or move an earlier stop.`
+                    )}
+                  </span>
+                </div>
+              )}
+
               {/* Time, Category & Opening Hours Status */}
               <div className="flex items-center gap-2 text-xs text-slate-500 mb-1 flex-wrap">
                 <span className="font-mono font-bold text-slate-800 tabular-nums">
@@ -674,157 +732,241 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                 </div>
               )}
 
-              {/* 4-Color Traffic-Light Booking Status + Official Website Check + Manual Override + Always-Present Clickable Link */}
+              {/* 4-Color Traffic-Light Booking Status + Confirmed "Già prenotata" Lock State */}
               {bookingInfo && v && light && primaryLink && (
                 <div className="mt-2.5 space-y-2">
-                  {(v.status === 'mandatory' || v.status === 'recommended') && (
-                    <div
-                      className={`rounded-lg border px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
-                        v.status === 'mandatory'
-                          ? 'bg-rose-50/85 border-rose-200 text-rose-950'
-                          : 'bg-amber-50/85 border-amber-200 text-amber-950'
-                      }`}
-                    >
-                      <div className="min-w-0">
+                  {isFixedStop && fixedBooking && fixedEndTime ? (
+                    <div className="rounded-lg bg-indigo-50/75 border border-indigo-200 px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-indigo-950">
+                      <div className="min-w-0 space-y-0.5">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${light.dotClass}`} />
-                          <span className="text-xs font-bold">
-                            {v.status === 'mandatory'
-                              ? tx(
-                                  'Attenzione: prenotazione anticipata obbligatoria',
-                                  'Heads up: advance booking required'
-                                )
-                              : tx(
-                                  'Prenotazione anticipata consigliata',
-                                  'Advance booking recommended'
-                                )}
+                          <CheckCircle2 className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                          <span className="font-bold">
+                            {tx('Già prenotata', 'Already booked')}
                           </span>
-                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white/80 border border-current/15 opacity-85">
-                            {sourceBadge}
+                          <span className="text-indigo-300">·</span>
+                          <span className="font-mono font-semibold text-indigo-900 tabular-nums">
+                            {fixedBooking.dateIso} · {fixedBooking.startTime}–{fixedEndTime}
                           </span>
                         </div>
-                        <p className="text-xs opacity-90 mt-0.5 leading-snug">
-                          {localizeBookingReason(v.reason, lang)}
-                        </p>
+                        {fixedBooking.bookingNote && (
+                          <p className="text-[11px] text-indigo-900 leading-snug">
+                            <span className="font-semibold">{tx('Nota / Rif.:', 'Note / Ref.:')}</span>{' '}
+                            {fixedBooking.bookingNote}
+                          </p>
+                        )}
                       </div>
-
-                      <a
-                        href={bookingInfo.bookingLink}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-white shrink-0 transition-colors ${
-                          v.status === 'mandatory'
-                            ? 'bg-rose-600 hover:bg-rose-700'
-                            : 'bg-amber-600 hover:bg-amber-700'
-                        }`}
-                        title={bookingInfo.bookingLink}
-                      >
-                        <Ticket className="w-3.5 h-3.5" />
-                        <span>
-                          {v.status === 'mandatory'
-                            ? tx('Prenota ora', 'Book now')
-                            : tx('Prenota / Sito', 'Book / Site')}
-                        </span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    </div>
-                  )}
-
-                  {/* Unified 1-Click Booking Status Box (4 states always visible + official link & check) */}
-                  <div className="rounded-lg bg-slate-50/90 border border-slate-200 px-3 py-2 space-y-2">
-                    <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
-                      <div className="flex items-center gap-1.5 text-[11px] text-slate-600">
-                        <span className="font-bold uppercase tracking-wider text-slate-500 text-[10px]">
-                          {tx('Stato prenotazione', 'Booking status')}
-                        </span>
-                        <span className="text-slate-300" aria-hidden="true">
-                          ·
-                        </span>
-                        <span className="font-medium text-slate-600">{sourceBadge}</span>
-                      </div>
-
-                      <div className="flex items-center gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-wrap shrink-0">
                         <a
                           href={primaryLink.href}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white hover:bg-blue-50 text-slate-800 hover:text-blue-700 border border-slate-200 hover:border-blue-300 text-[11px] font-semibold transition-colors"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white hover:bg-blue-50 text-slate-800 hover:text-blue-700 border border-slate-200 text-[11px] font-semibold transition-colors"
                           title={primaryLink.href}
                         >
                           <Globe className="w-3 h-3 text-blue-600 shrink-0" />
                           <span>{localizePrimaryLinkLabel(primaryLink.label, lang)}</span>
-                          {primaryLink.domain && (
-                            <span className="text-[10px] text-slate-500 font-mono hidden sm:inline">
-                              ({primaryLink.domain})
-                            </span>
-                          )}
                           <ExternalLink className="w-3 h-3 opacity-70 shrink-0" />
                         </a>
-
-                        <button
-                          type="button"
-                          disabled={bookingProgress.isVerifying}
-                          onClick={() => onVerifyBookingPlaces([stop.place], true)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold text-blue-700 hover:bg-blue-50 border border-transparent hover:border-blue-200 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                          title={tx(
-                            'Analizza il sito ufficiale del luogo (senza AI) per verificare biglietti o prenotazione',
-                            'Inspect the official venue website (no AI) to check tickets or reservations'
-                          )}
-                        >
-                          {isCheckingThisStop ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <RefreshCw className="w-3 h-3" />
-                          )}
-                          <span>
-                            {isCheckingThisStop
-                              ? tx('Controllo sito...', 'Checking site...')
-                              : bookingInfo.isWebsiteChecked
-                              ? tx('Ricontrolla sito', 'Re-check site')
-                              : tx('Controlla sito ufficiale', 'Check official site')}
-                          </span>
-                        </button>
+                        {onOpenFixedStopModal && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenFixedStopModal(masterPlace, {
+                                dateIso: fixedBooking.dateIso,
+                                startTime: fixedBooking.startTime,
+                                durationMinutes: fixedBooking.durationMinutes,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white hover:bg-indigo-100/70 text-indigo-900 border border-indigo-300 text-[11px] font-semibold cursor-pointer transition-colors"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>{tx('Modifica', 'Edit')}</span>
+                          </button>
+                        )}
+                        {onUnlockFixedStop && (
+                          <button
+                            type="button"
+                            onClick={() => onUnlockFixedStop(stop.place.id)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-semibold cursor-pointer transition-colors"
+                          >
+                            <Unlock className="w-3 h-3" />
+                            <span>{tx('Sblocca', 'Unlock')}</span>
+                          </button>
+                        )}
                       </div>
                     </div>
+                  ) : (
+                    <>
+                      {(v.status === 'mandatory' || v.status === 'recommended') && (
+                        <div
+                          className={`rounded-lg border px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                            v.status === 'mandatory'
+                              ? 'bg-rose-50/85 border-rose-200 text-rose-950'
+                              : 'bg-amber-50/85 border-amber-200 text-amber-950'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${light.dotClass}`} />
+                              <span className="text-xs font-bold">
+                                {v.status === 'mandatory'
+                                  ? tx(
+                                      'Attenzione: prenotazione anticipata obbligatoria',
+                                      'Heads up: advance booking required'
+                                    )
+                                  : tx(
+                                      'Prenotazione anticipata consigliata',
+                                      'Advance booking recommended'
+                                    )}
+                              </span>
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white/80 border border-current/15 opacity-85">
+                                {sourceBadge}
+                              </span>
+                            </div>
+                            <p className="text-xs opacity-90 mt-0.5 leading-snug">
+                              {localizeBookingReason(v.reason, lang)}
+                            </p>
+                          </div>
 
-                    <div
-                      className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5"
-                      role="group"
-                      aria-label={tx('Imposta stato prenotazione', 'Set booking status')}
-                    >
-                      {manualChoices.map((choice) => {
-                        const isActive = v.status === choice.status;
-                        return (
-                          <button
-                            key={choice.status}
-                            type="button"
-                            aria-pressed={isActive}
-                            onClick={() =>
-                              onSetManualBookingStatus(
-                                stop.place,
-                                choice.status,
-                                bookingInfo.bookingLink
-                              )
-                            }
-                            className={`inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
-                              isActive
-                                ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
-                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100 hover:border-slate-300'
+                          <a
+                            href={bookingInfo.bookingLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-white shrink-0 transition-colors ${
+                              v.status === 'mandatory'
+                                ? 'bg-rose-600 hover:bg-rose-700'
+                                : 'bg-amber-600 hover:bg-amber-700'
                             }`}
+                            title={bookingInfo.bookingLink}
                           >
-                            <span className={`w-2 h-2 rounded-full shrink-0 ${choice.dot}`} />
-                            <span>{choice.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
+                            <Ticket className="w-3.5 h-3.5" />
+                            <span>
+                              {v.status === 'mandatory'
+                                ? tx('Prenota ora', 'Book now')
+                                : tx('Prenota / Sito', 'Book / Site')}
+                            </span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </div>
+                      )}
 
-                    {(v.status === 'not_needed' || v.status === 'unknown') && (
-                      <p className="text-[11px] text-slate-500 leading-snug">
-                        {localizeBookingReason(v.reason, lang)}
-                      </p>
-                    )}
-                  </div>
+                      {/* Unified 1-Click Booking Status Box (4 states + Already Booked lock shortcut) */}
+                      <div className="rounded-lg bg-slate-50/90 border border-slate-200 px-3 py-2 space-y-2">
+                        <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
+                          <div className="flex items-center gap-1.5 text-[11px] text-slate-600">
+                            <span className="font-bold uppercase tracking-wider text-slate-500 text-[10px]">
+                              {tx('Stato prenotazione', 'Booking status')}
+                            </span>
+                            <span className="text-slate-300" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="font-medium text-slate-600">{sourceBadge}</span>
+                          </div>
+
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <a
+                              href={primaryLink.href}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white hover:bg-blue-50 text-slate-800 hover:text-blue-700 border border-slate-200 hover:border-blue-300 text-[11px] font-semibold transition-colors"
+                              title={primaryLink.href}
+                            >
+                              <Globe className="w-3 h-3 text-blue-600 shrink-0" />
+                              <span>{localizePrimaryLinkLabel(primaryLink.label, lang)}</span>
+                              {primaryLink.domain && (
+                                <span className="text-[10px] text-slate-500 font-mono hidden sm:inline">
+                                  ({primaryLink.domain})
+                                </span>
+                              )}
+                              <ExternalLink className="w-3 h-3 opacity-70 shrink-0" />
+                            </a>
+
+                            <button
+                              type="button"
+                              disabled={bookingProgress.isVerifying}
+                              onClick={() => onVerifyBookingPlaces([stop.place], true)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold text-blue-700 hover:bg-blue-50 border border-transparent hover:border-blue-200 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                              title={tx(
+                                'Analizza il sito ufficiale del luogo (senza AI) per verificare biglietti o prenotazione',
+                                'Inspect the official venue website (no AI) to check tickets or reservations'
+                              )}
+                            >
+                              {isCheckingThisStop ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <RefreshCw className="w-3 h-3" />
+                              )}
+                              <span>
+                                {isCheckingThisStop
+                                  ? tx('Controllo sito...', 'Checking site...')
+                                  : bookingInfo.isWebsiteChecked
+                                  ? tx('Ricontrolla sito', 'Re-check site')
+                                  : tx('Controlla sito ufficiale', 'Check official site')}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div
+                          className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5"
+                          role="group"
+                          aria-label={tx('Imposta stato prenotazione', 'Set booking status')}
+                        >
+                          {manualChoices.map((choice) => {
+                            const isActive = v.status === choice.status;
+                            return (
+                              <button
+                                key={choice.status}
+                                type="button"
+                                aria-pressed={isActive}
+                                onClick={() =>
+                                  onSetManualBookingStatus(
+                                    stop.place,
+                                    choice.status,
+                                    bookingInfo.bookingLink
+                                  )
+                                }
+                                className={`inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                                  isActive
+                                    ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100 hover:border-slate-300'
+                                }`}
+                              >
+                                <span className={`w-2 h-2 rounded-full shrink-0 ${choice.dot}`} />
+                                <span>{choice.label}</span>
+                              </button>
+                            );
+                          })}
+                          {onOpenFixedStopModal && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenFixedStopModal(masterPlace, {
+                                  dateIso: activeDay.dateIso,
+                                  startTime: displayArrival,
+                                  durationMinutes: stop.durationMinutes,
+                                })
+                              }
+                              className="inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50 hover:border-indigo-300 transition-colors cursor-pointer whitespace-nowrap"
+                              title={tx(
+                                'Segna come Già prenotata e blocca giorno, ora e durata con eventuale nota/codice',
+                                'Mark as Already booked and lock date, time, and duration with an optional note/code'
+                              )}
+                            >
+                              <Lock className="w-3 h-3 shrink-0" />
+                              <span>{tx('Già prenotata · Fissa', 'Already booked · Lock')}</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {(v.status === 'not_needed' || v.status === 'unknown') && (
+                          <p className="text-[11px] text-slate-500 leading-snug">
+                            {localizeBookingReason(v.reason, lang)}
+                          </p>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
 
@@ -838,6 +980,56 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
 
           {/* Right Controls */}
           <div className="flex items-center justify-end gap-2.5 flex-wrap pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 shrink-0">
+            {isFixedStop && fixedBooking ? (
+              <div className="inline-flex items-center gap-1">
+                {onOpenFixedStopModal && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenFixedStopModal(masterPlace, {
+                        dateIso: fixedBooking.dateIso,
+                        startTime: fixedBooking.startTime,
+                        durationMinutes: fixedBooking.durationMinutes,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700 transition-colors cursor-pointer whitespace-nowrap shadow-2xs"
+                    title={tx(
+                      'Modifica data, orario, durata o nota prenotazione',
+                      'Edit locked date, time, duration, or booking note'
+                    )}
+                  >
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span>{tx('Fissata · Modifica', 'Locked · Edit')}</span>
+                  </button>
+                )}
+                {onUnlockFixedStop && (
+                  <button
+                    type="button"
+                    onClick={() => onUnlockFixedStop(stop.place.id)}
+                    className="p-1.5 rounded-lg border border-indigo-200 bg-white text-indigo-700 hover:text-rose-700 hover:border-rose-200 hover:bg-rose-50 transition-colors cursor-pointer"
+                    title={tx('Sblocca tappa (rimuovi orario fisso)', 'Unlock stop (remove fixed time)')}
+                  >
+                    <Unlock className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            ) : (
+              onQuickLockStop && (
+                <button
+                  type="button"
+                  onClick={() => onQuickLockStop(activeDay.dateIso, stop, displayArrival)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border bg-white text-slate-700 border-slate-200 hover:border-indigo-300 hover:text-indigo-700 hover:bg-indigo-50/70 transition-colors cursor-pointer whitespace-nowrap"
+                  title={tx(
+                    `Fissa subito questa tappa al giorno e orario attuali (${displayArrival}, ${stop.durationMinutes}m) come Già prenotata`,
+                    `Lock this stop immediately at its current day and time (${displayArrival}, ${stop.durationMinutes}m) as Already booked`
+                  )}
+                >
+                  <Lock className="w-3.5 h-3.5 shrink-0 text-indigo-600" />
+                  <span>{tx('Fissa', 'Lock')}</span>
+                </button>
+              )
+            )}
+
             {members[0] && (
               <button
                 type="button"
@@ -1012,16 +1204,24 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
 
             <button
               type="button"
+              disabled={isFixedStop}
               onClick={() => {
                 setOpenRemoveMenuIdx(null);
                 setOpenMoveDayMenuIdx(null);
                 onOpenAlternativeModal(activeDay.dayNumber, stopIdx);
               }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white hover:bg-blue-50 hover:text-blue-700 border border-slate-200 hover:border-blue-300 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-              title={tx(
-                'Chiedi una proposta alternativa o scegli un altro luogo da Salvati o Google Maps',
-                'Get an alternative suggestion or pick another place from Saved Places or Google Maps'
-              )}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white hover:bg-blue-50 hover:text-blue-700 border border-slate-200 hover:border-blue-300 disabled:opacity-35 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              title={
+                isFixedStop
+                  ? tx(
+                      'Tappa fissata: sbloccala prima per sostituirla',
+                      'Locked stop: unlock it first to swap it'
+                    )
+                  : tx(
+                      'Chiedi una proposta alternativa o scegli un altro luogo da Salvati o Google Maps',
+                      'Get an alternative suggestion or pick another place from Saved Places or Google Maps'
+                    )
+              }
             >
               <ArrowRightLeft className="w-3.5 h-3.5 text-blue-600" />
               <span>{tx('Cambia', 'Swap')}</span>
@@ -1056,20 +1256,28 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
             <div className="relative">
               <button
                 type="button"
+                disabled={isFixedStop}
                 onClick={() => {
                   setOpenMoveDayMenuIdx(null);
                   setOpenRemoveMenuIdx((prev) => (prev === stopIdx ? null : stopIdx));
                 }}
                 aria-expanded={openRemoveMenuIdx === stopIdx}
-                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
                   openRemoveMenuIdx === stopIdx
                     ? 'bg-rose-50 text-rose-600'
                     : 'text-slate-400 hover:text-rose-600 hover:bg-rose-50/70'
                 }`}
-                title={tx(
-                  'Rimuovi o sposta automaticamente su un altro giorno',
-                  'Remove or automatically move to another day'
-                )}
+                title={
+                  isFixedStop
+                    ? tx(
+                        'Tappa fissata: sbloccala prima per rimuoverla',
+                        'Locked stop: unlock it first to remove it'
+                      )
+                    : tx(
+                        'Rimuovi o sposta automaticamente su un altro giorno',
+                        'Remove or automatically move to another day'
+                      )
+                }
               >
                 <Trash2 className="w-4 h-4" />
               </button>

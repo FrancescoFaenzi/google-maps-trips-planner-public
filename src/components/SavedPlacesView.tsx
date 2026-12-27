@@ -14,9 +14,11 @@ import {
   Sparkles,
   Loader2,
   Home,
+  Lock,
 } from 'lucide-react';
 import {
   AnchorLocation,
+  FixedStopBooking,
   GroupMember,
   MapListSource,
   OpeningPeriod,
@@ -26,6 +28,7 @@ import {
 import { DEFAULT_SHARED_LISTS } from '../data/defaultLists';
 import { getPlaceVoteStatus } from '../utils/tripOptimizer';
 import { isPlaceMatchingAnchor } from '../utils/anchors';
+import { findFixedStopByPlaceId, getFixedStopEndTime } from '../utils/fixedStops';
 import { enrichPlacesPoolWithConcurrency } from '../utils/placesEnrichment';
 import { isEnrichmentFresh } from '../utils/openingHours';
 import { createAsyncRequestGuard } from '../utils/asyncRequestGuard';
@@ -95,6 +98,8 @@ interface SavedPlacesViewProps {
   onChangePlaceRole: (placeId: string, role: PlaceRole) => void;
   onVote: (placeId: string, memberId: string, vote: 'yes' | 'no' | 'neutral') => void;
   onLocateOnMap: (place: SavedPlace) => void;
+  fixedStops?: FixedStopBooking[];
+  onOpenFixedStopModal?: (place: SavedPlace) => void;
   globalBaseLocation?: AnchorLocation | null;
   onSetPlaceAsGlobalBase?: (place: SavedPlace) => void;
 }
@@ -134,6 +139,8 @@ export const SavedPlacesView: React.FC<SavedPlacesViewProps> = ({
   onChangePlaceRole,
   onVote,
   onLocateOnMap,
+  fixedStops = [],
+  onOpenFixedStopModal,
   globalBaseLocation,
   onSetPlaceAsGlobalBase,
 }) => {
@@ -873,11 +880,15 @@ export const SavedPlacesView: React.FC<SavedPlacesViewProps> = ({
               const isMustSee = voteStatus === 'must_see';
               const isSkip = voteStatus === 'skip';
               const isCurrentBase = isPlaceMatchingAnchor(place, globalBaseLocation);
+              const existingFixed = findFixedStopByPlaceId(fixedStops, place.id);
+              const fixedEnd = existingFixed ? getFixedStopEndTime(existingFixed) : null;
               return (
                 <div
                   key={place.id}
                   className={`p-3.5 rounded-xl border bg-white flex flex-col justify-between gap-2.5 transition-colors ${
-                    isCurrentBase
+                    existingFixed
+                      ? 'border-indigo-300 bg-indigo-50/15'
+                      : isCurrentBase
                       ? 'border-slate-900 ring-1 ring-slate-900/15 bg-slate-50/40'
                       : isMustSee
                       ? 'border-emerald-300 bg-emerald-50/20'
@@ -926,6 +937,24 @@ export const SavedPlacesView: React.FC<SavedPlacesViewProps> = ({
                         </span>
                       )}
                     </div>
+
+                    {existingFixed && fixedEnd && (
+                      <div className="mt-2 rounded-lg bg-indigo-50 border border-indigo-200 px-2.5 py-1.5 text-[11px] text-indigo-950">
+                        <div className="flex items-center gap-1.5 font-semibold">
+                          <Lock className="w-3 h-3 text-indigo-600 shrink-0" />
+                          <span>{tx('Già prenotata', 'Already booked')}</span>
+                          <span className="text-indigo-300">·</span>
+                          <span className="font-mono tabular-nums">
+                            {existingFixed.dateIso} {existingFixed.startTime}–{fixedEnd}
+                          </span>
+                        </div>
+                        {existingFixed.bookingNote && (
+                          <div className="text-[10px] text-indigo-800 truncate mt-0.5">
+                            {existingFixed.bookingNote}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {place.note && (
                       <p className="mt-1.5 text-[11px] text-slate-600 italic line-clamp-2">
@@ -1013,34 +1042,56 @@ export const SavedPlacesView: React.FC<SavedPlacesViewProps> = ({
                       </div>
                     </div>
 
-                    {onSetPlaceAsGlobalBase && !place.needsGeocoding && (
-                      <button
-                        type="button"
-                        onClick={() => onSetPlaceAsGlobalBase(place)}
-                        className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
-                          isCurrentBase
-                            ? 'bg-slate-900 text-white border-slate-900 hover:bg-slate-800'
-                            : 'bg-slate-50/70 text-slate-700 border-slate-200 hover:bg-cyan-50 hover:border-cyan-300 hover:text-cyan-900'
-                        }`}
-                        title={
-                          isCurrentBase
-                            ? tx(
-                                'Base del soggiorno globale attiva — clicca per aprire Itinerario',
-                                'Active global Stay Base — click to open Itinerary'
-                              )
-                            : tx(
-                                'Imposta come Base del soggiorno globale in Itinerario (mantiene le eccezioni giornaliere)',
-                                'Set as global Stay Base in Itinerary (preserves per-day overrides)'
-                              )
-                        }
-                      >
-                        <Home className="w-3 h-3 shrink-0" />
-                        <span>
-                          {isCurrentBase
-                            ? tx('Base globale attiva · Apri Itinerario', 'Active global base · Open Itinerary')
-                            : tx('Imposta come Base del soggiorno', 'Set as Stay Base')}
-                        </span>
-                      </button>
+                    {!place.needsGeocoding && (onOpenFixedStopModal || onSetPlaceAsGlobalBase) && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {onOpenFixedStopModal && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenFixedStopModal(place)}
+                            className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
+                              existingFixed
+                                ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-indigo-50 hover:border-indigo-300 hover:text-indigo-900'
+                            }`}
+                          >
+                            <Lock className="w-3 h-3 shrink-0" />
+                            <span>
+                              {existingFixed
+                                ? tx('Modifica prenotazione', 'Edit booking')
+                                : tx('Prenota / Fissa', 'Book / Lock')}
+                            </span>
+                          </button>
+                        )}
+                        {onSetPlaceAsGlobalBase && (
+                          <button
+                            type="button"
+                            onClick={() => onSetPlaceAsGlobalBase(place)}
+                            className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
+                              isCurrentBase
+                                ? 'bg-slate-900 text-white border-slate-900 hover:bg-slate-800'
+                                : 'bg-slate-50/70 text-slate-700 border-slate-200 hover:bg-cyan-50 hover:border-cyan-300 hover:text-cyan-900'
+                            }`}
+                            title={
+                              isCurrentBase
+                                ? tx(
+                                    'Base del soggiorno globale attiva — clicca per aprire Itinerario',
+                                    'Active global Stay Base — click to open Itinerary'
+                                  )
+                                : tx(
+                                    'Imposta come Base del soggiorno globale in Itinerario (mantiene le eccezioni giornaliere)',
+                                    'Set as global Stay Base in Itinerary (preserves per-day overrides)'
+                                  )
+                            }
+                          >
+                            <Home className="w-3 h-3 shrink-0" />
+                            <span>
+                              {isCurrentBase
+                                ? tx('Base attiva', 'Active base')
+                                : tx('Base soggiorno', 'Stay Base')}
+                            </span>
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>

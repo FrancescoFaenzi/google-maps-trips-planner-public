@@ -1,9 +1,10 @@
-import { AnchorStopKind, ItineraryStop, SavedPlace } from '../../types/trip';
+import { AnchorStopKind, FixedStopBooking, ItineraryStop, SavedPlace } from '../../types/trip';
 import {
   evaluatePlaceOpening,
   getDayOpenIntervals,
   isPlacePermanentlyOrTempClosed,
 } from '../openingHours';
+import { clampFixedDuration, getFixedStopStartMinutes } from '../fixedStops';
 import { formatMinutesClock, parseHHMMToMinutes } from '../timeUtils';
 import {
   ResolvedDayConfig,
@@ -25,6 +26,7 @@ export interface PlannedItem {
   anchorKind?: AnchorStopKind;
   customDurationMinutes?: number;
   customLabel?: string;
+  fixedBooking?: FixedStopBooking;
 }
 
 export interface SimulatedTimeline {
@@ -46,6 +48,13 @@ export function getItemDurationAndRationale(
   item: PlannedItem,
   eff: ResolvedDayConfig
 ): { durationMins: number; rationale: string } {
+  if (item.fixedBooking) {
+    const dur = clampFixedDuration(item.fixedBooking.durationMinutes);
+    return {
+      durationMins: dur,
+      rationale: item.customLabel || `Prenotazione fissa (${dur}m)`,
+    };
+  }
   if (item.anchorKind === 'morning_start') {
     return { durationMins: 0, rationale: 'Partenza mattutina dalla base' };
   }
@@ -85,9 +94,10 @@ export function simulateDayTimeline(params: {
 }): SimulatedTimeline {
   const { seq, startMins, endMins, weekday, eff } = params;
 
-  const estimateRemainingMinutesFrom = (fromIdx: number): number => {
+  const estimateRemainingMinutesUntil = (fromIdx: number, untilExclusiveIdx: number): number => {
     let rem = 0;
-    for (let k = fromIdx; k < seq.length; k++) {
+    const limit = Math.min(seq.length, untilExclusiveIdx);
+    for (let k = fromIdx; k < limit; k++) {
       if (k > fromIdx) {
         const prevP = seq[k - 1].place;
         const currP = seq[k].place;
@@ -95,6 +105,13 @@ export function simulateDayTimeline(params: {
         rem += estimateTransitDurationMinutes(d, eff.travelMode, eff.allowedTransitOptions);
       }
       rem += getItemDurationAndRationale(seq[k], eff).durationMins;
+    }
+    // Include transit leg into the barrier fixed stop if stopping at a fixed barrier
+    if (limit < seq.length && limit > fromIdx) {
+      const prevP = seq[limit - 1].place;
+      const barrierP = seq[limit].place;
+      const d = calculateDistanceMeters(prevP.lat, prevP.lng, barrierP.lat, barrierP.lng);
+      rem += estimateTransitDurationMinutes(d, eff.travelMode, eff.allowedTransitOptions);
     }
     return rem;
   };
@@ -135,6 +152,37 @@ export function simulateDayTimeline(params: {
       };
 
       currentMins += leg.durationMinutes;
+    }
+
+    // Hard-locked Fixed / Booked Stop — arrivalTime and departureTime NEVER shift!
+    if (item.fixedBooking) {
+      const fixedStartMins = getFixedStopStartMinutes(item.fixedBooking);
+      const durationMins = clampFixedDuration(item.fixedBooking.durationMinutes);
+      const fixedEndMins = fixedStartMins + durationMins;
+      const conflictMins = stopIdx > 0 && currentMins > fixedStartMins ? currentMins - fixedStartMins : 0;
+
+      const arrivalTime = minutesToTime(fixedStartMins);
+      const departureTime = minutesToTime(fixedEndMins);
+      const openEval = evaluatePlaceOpening(p, weekday, fixedStartMins, durationMins);
+
+      currentMins = Math.max(currentMins, fixedEndMins);
+
+      builtStops.push({
+        stopIndex: stopIdx + 1,
+        placeId: p.id,
+        place: p,
+        arrivalTime,
+        departureTime,
+        durationMinutes: durationMins,
+        dwellRationale: item.customLabel || `Prenotazione fissa (${durationMins}m)`,
+        transitFromPrevious: transitInfo,
+        mealSlot: item.explicitSlot,
+        openingStatus: openEval.status,
+        openingSummary: openEval.summary,
+        fixedBooking: item.fixedBooking,
+        fixedConflictMinutes: conflictMins > 0 ? conflictMins : undefined,
+      });
+      return;
     }
 
     // Logistical Anchor Stops
@@ -191,10 +239,27 @@ export function simulateDayTimeline(params: {
     }
 
     const { durationMins, rationale } = getItemDurationAndRationale(item, eff);
-    const remainingFromHere = estimateRemainingMinutesFrom(stopIdx);
-    const maxStartWithinWindow = endMins - remainingFromHere;
 
-    // Gentle meal-time alignment ONLY up to what fits cleanly inside the configured endTime
+    // Find next fixed barrier after this stop so gentle waiting never pushes into a booking
+    let nextFixedIdx = -1;
+    for (let k = stopIdx + 1; k < seq.length; k++) {
+      if (seq[k].fixedBooking) {
+        nextFixedIdx = k;
+        break;
+      }
+    }
+
+    let maxStartWithinWindow: number;
+    if (nextFixedIdx >= 0) {
+      const nextFixedStart = getFixedStopStartMinutes(seq[nextFixedIdx].fixedBooking!);
+      const remainingBeforeFixed = estimateRemainingMinutesUntil(stopIdx, nextFixedIdx);
+      maxStartWithinWindow = nextFixedStart - remainingBeforeFixed;
+    } else {
+      const remainingFromHere = estimateRemainingMinutesUntil(stopIdx, seq.length);
+      maxStartWithinWindow = endMins - remainingFromHere;
+    }
+
+    // Gentle meal-time alignment ONLY up to what fits cleanly inside the configured window/barrier
     if (item.explicitSlot === 'lunch' && startMins <= 630 && currentMins < 720) {
       if (maxStartWithinWindow > currentMins) {
         currentMins = Math.max(currentMins, Math.min(735, maxStartWithinWindow));
@@ -209,7 +274,7 @@ export function simulateDayTimeline(params: {
       }
     }
 
-    // Gentle alignment if we arrive <= 60 min before venue's verified opening interval (only if it won't breach endMins)
+    // Gentle alignment if we arrive <= 60 min before venue's verified opening interval (only if it won't breach window/barrier)
     const dayIntervals = getDayOpenIntervals(p, weekday);
     if (dayIntervals && dayIntervals.length > 0) {
       const alreadyFits = dayIntervals.some(
@@ -256,8 +321,9 @@ export function simulateDayTimeline(params: {
 }
 
 /**
- * Iteratively trims excess stops exceeding `endMins` and enforces the strict
+ * Iteratively trims excess stops exceeding fixed barriers or `endMins` and enforces the strict
  * zero out-of-hours guarantee (reorder -> swap with open alternative -> drop).
+ * Fixed/booked stops are strictly protected and NEVER trimmed, moved, swapped, or dropped.
  */
 export function trimAndRepairDayTimeline(params: {
   plannedSequence: PlannedItem[];
@@ -291,18 +357,84 @@ export function trimAndRepairDayTimeline(params: {
   const simulate = (seq: PlannedItem[]) =>
     simulateDayTimeline({ seq, startMins, endMins, weekday, eff });
 
+  const countFixedConflicts = (stopsList: ItineraryStop[]) =>
+    stopsList.reduce((acc, s) => acc + ((s.fixedConflictMinutes || 0) > 0 ? 1 : 0), 0);
+
   let workingSeq = [...plannedSequence];
   let sim = simulate(workingSeq);
   let trimmedStopsCount = 0;
 
-  // Iteratively trim lowest-priority excess sightseeing stops until day finishes within endTime
+  // Phase A: Trim free stops that overflow into any subsequent fixed stop
+  let fixedTrimGuard = 0;
+  while (fixedTrimGuard < 32) {
+    fixedTrimGuard++;
+    const conflictIdx = sim.stops.findIndex(
+      (s) => Boolean(s.fixedBooking) && (s.fixedConflictMinutes || 0) > 0
+    );
+    if (conflictIdx < 0) break;
+
+    // Locate start of the window immediately preceding this fixed stop
+    let prevBarrierIdx = -1;
+    for (let k = conflictIdx - 1; k >= 0; k--) {
+      if (workingSeq[k].fixedBooking) {
+        prevBarrierIdx = k;
+        break;
+      }
+    }
+
+    const tier1: number[] = [];
+    const tier2: number[] = [];
+    const tier3: number[] = [];
+    for (let idx = prevBarrierIdx + 1; idx < conflictIdx; idx++) {
+      const it = workingSeq[idx];
+      if (it.anchorKind || it.fixedBooking) continue;
+      if (it.explicitSlot) {
+        tier3.push(idx);
+      } else if (mustSeeIdSet.has(it.place.id)) {
+        tier2.push(idx);
+      } else {
+        tier1.push(idx);
+      }
+    }
+
+    const candidates = tier1.length > 0 ? tier1 : tier2.length > 0 ? tier2 : tier3;
+    if (candidates.length === 0) break;
+
+    let dropIdx = candidates[candidates.length - 1];
+    let lowestKeepPriority = Number.POSITIVE_INFINITY;
+    for (const idx of candidates) {
+      const it = workingSeq[idx];
+      const stopSim = sim.stops[idx];
+      const closedPenalty = stopSim?.openingStatus === 'closed' ? -10000 : 0;
+      const groupScore = scoreMap.get(it.place.id) || 0;
+      const latePositionBias = -idx * 0.15;
+      const keepPriority = closedPenalty + groupScore + latePositionBias;
+      if (keepPriority < lowestKeepPriority) {
+        lowestKeepPriority = keepPriority;
+        dropIdx = idx;
+      }
+    }
+
+    const [removed] = workingSeq.splice(dropIdx, 1);
+    trimmedStopsCount++;
+    if (removed && !removed.anchorKind && !removed.fixedBooking) {
+      const prevCount = usageCount.get(removed.place.id) || 0;
+      if (prevCount > 0) {
+        usageCount.set(removed.place.id, prevCount - 1);
+      }
+    }
+    sim = simulate(workingSeq);
+  }
+
+  // Phase B: Iteratively trim lowest-priority excess sightseeing stops until day finishes within endTime
+  // Only trims stops that actually reduce finalMins (so fixed bookings past endTime never wipe earlier windows).
   while (sim.finalMins > endMins) {
     const tier1Indices: number[] = [];
     const tier2Indices: number[] = [];
 
     for (let idx = 0; idx < workingSeq.length; idx++) {
       const it = workingSeq[idx];
-      if (it.anchorKind || it.explicitSlot) continue;
+      if (it.anchorKind || it.explicitSlot || it.fixedBooking) continue;
       if (mustSeeIdSet.has(it.place.id)) {
         tier2Indices.push(idx);
       } else {
@@ -313,10 +445,15 @@ export function trimAndRepairDayTimeline(params: {
     const candidates = tier1Indices.length > 0 ? tier1Indices : tier2Indices;
     if (candidates.length === 0) break;
 
-    let dropIdx = candidates[candidates.length - 1];
+    let dropIdx = -1;
     let lowestKeepPriority = Number.POSITIVE_INFINITY;
 
     for (const idx of candidates) {
+      // Verify dropping this stop actually decreases finalMins (avoid futile drops before a late fixed stop)
+      const trialSeq = workingSeq.filter((_, i) => i !== idx);
+      const trialSim = simulate(trialSeq);
+      if (trialSim.finalMins >= sim.finalMins) continue;
+
       const it = workingSeq[idx];
       const stopSim = sim.stops[idx];
       const closedPenalty = stopSim?.openingStatus === 'closed' ? -10000 : 0;
@@ -330,9 +467,11 @@ export function trimAndRepairDayTimeline(params: {
       }
     }
 
+    if (dropIdx < 0) break;
+
     const [removed] = workingSeq.splice(dropIdx, 1);
     trimmedStopsCount++;
-    if (removed && !removed.anchorKind) {
+    if (removed && !removed.anchorKind && !removed.fixedBooking) {
       const prevCount = usageCount.get(removed.place.id) || 0;
       if (prevCount > 0) {
         usageCount.set(removed.place.id, prevCount - 1);
@@ -342,10 +481,10 @@ export function trimAndRepairDayTimeline(params: {
     sim = simulate(workingSeq);
   }
 
-  // STRICT ZERO OUT-OF-HOURS GUARANTEE:
+  // STRICT ZERO OUT-OF-HOURS GUARANTEE (for non-fixed stops; fixed stops are NEVER touched):
   // Repair order: (1) reorder within day -> (2) swap with verified-open same-category alternative -> (3) drop.
   const countClosedStops = (stopsList: ItineraryStop[]) =>
-    stopsList.filter((s) => !s.anchorKind && s.openingStatus === 'closed').length;
+    stopsList.filter((s) => !s.anchorKind && !s.fixedBooking && s.openingStatus === 'closed').length;
 
   const pickReplacementPoolForItem = (item: PlannedItem): SavedPlace[] => {
     if (item.explicitSlot === 'breakfast') return pools.cafePool;
@@ -366,7 +505,10 @@ export function trimAndRepairDayTimeline(params: {
   while (repairGuard < 24 && countClosedStops(sim.stops) > 0) {
     repairGuard++;
     const closedCountBefore = countClosedStops(sim.stops);
-    const closedIdx = sim.stops.findIndex((s) => !s.anchorKind && s.openingStatus === 'closed');
+    const conflictsBefore = countFixedConflicts(sim.stops);
+    const closedIdx = sim.stops.findIndex(
+      (s) => !s.anchorKind && !s.fixedBooking && s.openingStatus === 'closed'
+    );
     if (closedIdx < 0) break;
 
     const targetItem = workingSeq[closedIdx];
@@ -374,7 +516,7 @@ export function trimAndRepairDayTimeline(params: {
     let repaired = false;
 
     // Attempt 1: Try moving this stop to another non-anchor position in the day where it is OPEN
-    if (!targetItem.explicitSlot) {
+    if (!targetItem.explicitSlot && !targetItem.fixedBooking) {
       let bestMoveSeq: PlannedItem[] | null = null;
       let bestMoveSim: SimulatedTimeline | null = null;
       let bestMoveClosedCount = closedCountBefore;
@@ -391,7 +533,11 @@ export function trimAndRepairDayTimeline(params: {
 
         const trialSim = simulate(trial);
         const trialClosed = countClosedStops(trialSim.stops);
-        if (trialClosed < bestMoveClosedCount && trialSim.finalMins <= endMins) {
+        if (
+          trialClosed < bestMoveClosedCount &&
+          trialSim.finalMins <= Math.max(endMins, sim.finalMins) &&
+          countFixedConflicts(trialSim.stops) <= conflictsBefore
+        ) {
           bestMoveClosedCount = trialClosed;
           bestMoveSeq = trial;
           bestMoveSim = trialSim;
@@ -407,7 +553,7 @@ export function trimAndRepairDayTimeline(params: {
     }
 
     // Attempt 2: Swap with a nearby verified-open same-category candidate at this exact arrival time
-    if (!repaired && targetStop) {
+    if (!repaired && targetStop && !targetItem.fixedBooking) {
       const arrivalMins = timeToMinutes(targetStop.arrivalTime);
       const currentIds = new Set(workingSeq.map((x) => x.place.id));
       const candidatePool = pickReplacementPoolForItem(targetItem);
@@ -445,7 +591,11 @@ export function trimAndRepairDayTimeline(params: {
         );
         const trialSim = simulate(trial);
         const trialClosed = countClosedStops(trialSim.stops);
-        if (trialClosed < closedCountBefore && trialSim.finalMins <= endMins) {
+        if (
+          trialClosed < closedCountBefore &&
+          trialSim.finalMins <= Math.max(endMins, sim.finalMins) &&
+          countFixedConflicts(trialSim.stops) <= conflictsBefore
+        ) {
           const prevOld = usageCount.get(targetItem.place.id) || 0;
           if (prevOld > 0) usageCount.set(targetItem.place.id, prevOld - 1);
           usageCount.set(repl.id, (usageCount.get(repl.id) || 0) + 1);
@@ -460,7 +610,7 @@ export function trimAndRepairDayTimeline(params: {
     }
 
     // Attempt 3: Strictly drop the closed stop so zero out-of-hours stops ever appear
-    if (!repaired) {
+    if (!repaired && !targetItem.fixedBooking) {
       const [removed] = workingSeq.splice(closedIdx, 1);
       trimmedStopsCount++;
       if (removed && !removed.anchorKind) {

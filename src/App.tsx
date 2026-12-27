@@ -4,7 +4,9 @@ import { Loader2, RefreshCw, AlertCircle, Star, X } from 'lucide-react';
 import {
   BookingVerification,
   DayItinerary,
+  FixedStopBooking,
   GroupMember,
+  ItineraryStop,
   MapListSource,
   SavedDaySnapshot,
   SavedGroupSnapshot,
@@ -52,7 +54,9 @@ import { SavedPlacesView } from './components/SavedPlacesView';
 import { GroupRosterView } from './components/GroupRosterView';
 import { SavedItinerariesModal } from './components/SavedItinerariesModal';
 import { SaveSnapshotModal } from './components/SaveSnapshotModal';
+import { FixedStopModal, FixedStopTripDayOption } from './components/FixedStopModal';
 import { TabErrorBoundary } from './components/TabErrorBoundary';
+import { findFixedStopByPlaceId } from './utils/fixedStops';
 import { usePlacesEnrichment } from './hooks/usePlacesEnrichment';
 import { useBookingVerification } from './hooks/useBookingVerification';
 import { useSavedLibrary } from './hooks/useSavedLibrary';
@@ -92,6 +96,12 @@ function AppContent() {
   const [activeDayNumber, setActiveDayNumber] = useState<number>(1);
   const [mapShowAllDays, setMapShowAllDays] = useState<boolean>(false);
   const [anchorPickRequest, setAnchorPickRequest] = useState<AnchorPickRequest | null>(null);
+  const [fixedModalState, setFixedModalState] = useState<{
+    place: SavedPlace;
+    initialDateIso?: string;
+    initialStartTime?: string;
+    initialDurationMinutes?: number;
+  } | null>(null);
 
   const [savedGroups, setSavedGroups] = useState<SavedGroupSnapshot[]>([]);
   const [savedToast, setSavedToast] = useState<{
@@ -807,6 +817,8 @@ function AppContent() {
     handleApplyAnchorLocation,
     handleRequestPickAnchorOnMap,
     handleResetGlobalDefaults,
+    handleUpsertFixedStop,
+    handleRemoveFixedStop,
     handleCompleteAnchorPick,
     handleCancelAnchorPick,
     handleOptimizeSingleDay,
@@ -855,6 +867,62 @@ function AppContent() {
     regenerateItineraryForArea,
     showQuickToast,
   });
+
+  const tripDateOptions = useMemo<FixedStopTripDayOption[]>(
+    () =>
+      hydratedItineraries.map((d) => ({
+        dateIso: d.dateIso,
+        dayNumber: d.dayNumber,
+        label: d.date,
+      })),
+    [hydratedItineraries]
+  );
+
+  const handleOpenFixedStopModal = useCallback(
+    (
+      place: SavedPlace,
+      prefill?: {
+        dateIso?: string;
+        startTime?: string;
+        durationMinutes?: number;
+      }
+    ) => {
+      const existing = findFixedStopByPlaceId(tripConfigRef.current.fixedStops, place.id);
+      const activeDay = hydratedItineraries.find((d) => d.dayNumber === activeDayNumber);
+      setFixedModalState({
+        place,
+        initialDateIso:
+          existing?.dateIso ||
+          prefill?.dateIso ||
+          activeDay?.dateIso ||
+          hydratedItineraries[0]?.dateIso ||
+          tripConfigRef.current.startDate,
+        initialStartTime: existing?.startTime || prefill?.startTime || '10:00',
+        initialDurationMinutes: existing?.durationMinutes || prefill?.durationMinutes || 60,
+      });
+    },
+    [activeDayNumber, hydratedItineraries]
+  );
+
+  const handleQuickLockStop = useCallback(
+    (dayDateIso: string, stop: ItineraryStop, displayedStartTime?: string) => {
+      if (stop.anchorKind || stop.removedState) return;
+      const startTime =
+        displayedStartTime && /^\d{2}:\d{2}$/.test(displayedStartTime)
+          ? displayedStartTime
+          : stop.arrivalTime;
+      const booking: FixedStopBooking = {
+        placeId: stop.place.id,
+        dateIso: dayDateIso,
+        startTime,
+        durationMinutes: stop.durationMinutes,
+        lockedAt: new Date().toISOString(),
+        placeSnapshot: { ...stop.place },
+      };
+      handleUpsertFixedStop(booking, { preserveCurrentDayLayout: true });
+    },
+    [handleUpsertFixedStop]
+  );
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
@@ -1196,6 +1264,8 @@ function AppContent() {
               onAddPlaceFromMap={handleAddPlaceFromMap}
               onOptimizeForMustSee={handleOptimizeForMustSee}
               onJumpToItineraryStop={handleJumpToItineraryStop}
+              fixedStops={tripConfig.fixedStops || []}
+              onOpenFixedStopModal={(place) => handleOpenFixedStopModal(place)}
               globalBaseLocation={tripConfig.dailyAnchors?.baseLocation || null}
               onSetPlaceAsGlobalBase={(place) => {
                 if (!isPlaceMatchingAnchor(place, tripConfigRef.current.dailyAnchors?.baseLocation)) {
@@ -1266,6 +1336,9 @@ function AppContent() {
               onAddHypothesisToDay={handleAddHypothesisToDay}
               onRemoveHypothesisStop={handleRemoveHypothesisStop}
               onAdjustDuration={handleAdjustDuration}
+              onQuickLockStop={handleQuickLockStop}
+              onOpenFixedStopModal={handleOpenFixedStopModal}
+              onUnlockFixedStop={handleRemoveFixedStop}
               onVote={handleVote}
               onSelectPlaceForMap={(place) => {
                 setSelectedPlaceId(place.id);
@@ -1312,6 +1385,8 @@ function AppContent() {
                 });
                 setActiveTab('map');
               }}
+              fixedStops={tripConfig.fixedStops || []}
+              onOpenFixedStopModal={(place) => handleOpenFixedStopModal(place)}
               globalBaseLocation={tripConfig.dailyAnchors?.baseLocation || null}
               onSetPlaceAsGlobalBase={(place) => {
                 if (!isPlaceMatchingAnchor(place, tripConfigRef.current.dailyAnchors?.baseLocation)) {
@@ -1404,6 +1479,32 @@ function AppContent() {
         onExportTripJson={handleExportSavedTripJson}
         onExportDayJson={handleExportSavedDayJson}
         onImportJsonFile={handleImportSavedJsonFile}
+      />
+
+      <FixedStopModal
+        isOpen={Boolean(fixedModalState)}
+        place={fixedModalState?.place || null}
+        existingBooking={
+          fixedModalState
+            ? findFixedStopByPlaceId(tripConfig.fixedStops, fixedModalState.place.id)
+            : undefined
+        }
+        initialDateIso={fixedModalState?.initialDateIso}
+        initialStartTime={fixedModalState?.initialStartTime}
+        initialDurationMinutes={fixedModalState?.initialDurationMinutes}
+        tripDates={tripDateOptions}
+        tripStartDate={tripConfig.startDate}
+        tripEndDate={tripConfig.endDate}
+        allFixedStops={tripConfig.fixedStops || []}
+        onSave={(booking) => {
+          const ok = handleUpsertFixedStop(booking);
+          if (ok) setFixedModalState(null);
+        }}
+        onUnlock={(placeId) => {
+          handleRemoveFixedStop(placeId);
+          setFixedModalState(null);
+        }}
+        onClose={() => setFixedModalState(null)}
       />
     </div>
   );

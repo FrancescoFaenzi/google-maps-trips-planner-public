@@ -20,6 +20,7 @@ import {
   AnchorLocation,
   BoundingBox,
   DayItinerary,
+  FixedStopBooking,
   GroupMember,
   LatLngPoint,
   MapListSource,
@@ -165,6 +166,8 @@ interface MapViewProps {
     warningReason?: string;
   };
   onJumpToItineraryStop: (dayNumber: number, placeId: string) => void;
+  fixedStops?: FixedStopBooking[];
+  onOpenFixedStopModal?: (place: SavedPlace) => void;
   globalBaseLocation?: AnchorLocation | null;
   onSetPlaceAsGlobalBase?: (place: SavedPlace) => void;
 }
@@ -196,6 +199,8 @@ export const MapView: React.FC<MapViewProps> = ({
   onAddPlaceFromMap,
   onOptimizeForMustSee,
   onJumpToItineraryStop,
+  fixedStops = [],
+  onOpenFixedStopModal,
   globalBaseLocation,
   onSetPlaceAsGlobalBase,
 }) => {
@@ -1520,6 +1525,8 @@ export const MapView: React.FC<MapViewProps> = ({
             onChangePlaceRole={onChangePlaceRole}
             onVote={handleMapInfoWindowVote}
             onJumpToItineraryStop={onJumpToItineraryStop}
+            fixedStops={fixedStops}
+            onOpenFixedStopModal={onOpenFixedStopModal}
             globalBaseLocation={globalBaseLocation}
             onSetPlaceAsGlobalBase={onSetPlaceAsGlobalBase}
             inlineMustSeeState={inlineMustSeeState}

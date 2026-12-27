@@ -261,6 +261,22 @@ export interface DayOverrideConfig {
   variationSeed?: number;
 }
 
+export interface FixedStopBooking {
+  placeId: string;
+  /** Real calendar date anchor (YYYY-MM-DD) independent of relative day index */
+  dateIso: string;
+  /** Locked arrival/start clock time (HH:MM) */
+  startTime: string;
+  /** Locked stop duration in minutes (15..480) */
+  durationMinutes: number;
+  /** Optional booking confirmation code, ticket ref, or short note */
+  bookingNote?: string;
+  /** ISO timestamp when locked or last edited */
+  lockedAt: string;
+  /** Fallback place snapshot so fixed bookings survive list/area filters and reloads */
+  placeSnapshot: SavedPlace;
+}
+
 export interface TripConfig {
   title: string;
   destination: string;
@@ -287,6 +303,8 @@ export interface TripConfig {
   dailyAnchors?: DailyAnchorsConfig;
   /** Place IDs reversibly removed from the whole trip via timeline actions */
   excludedPlaceIds?: string[];
+  /** User-confirmed / booked stops locked to an exact calendar date, start time, and duration */
+  fixedStops?: FixedStopBooking[];
   dayOverrides?: Record<string, DayOverrideConfig>; // keyed by dateIso (YYYY-MM-DD)
 }
 
@@ -339,6 +357,10 @@ export interface ItineraryStop {
   isHypothesis?: boolean;
   /** Optional title of the stop whose time slot this hypothesis overlaps with */
   overlapsWithStopTitle?: string;
+  /** Present when this stop is locked/booked to a fixed calendar date, start time, and duration */
+  fixedBooking?: FixedStopBooking;
+  /** Positive minutes by which the preceding stop + transit overflows this fixed stop's startTime */
+  fixedConflictMinutes?: number;
 }
 
 export interface DayItinerary {

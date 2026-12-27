@@ -4,6 +4,7 @@ import {
   BoundingBox,
   DayItinerary,
   DayOverrideConfig,
+  FixedStopBooking,
   GroupMember,
   LatLngPoint,
   MapListSource,
@@ -25,6 +26,14 @@ import {
   hasCustomDayOverride,
   optimizeSingleDay,
 } from '../utils/tripOptimizer';
+import { recalculateDayTimes } from '../utils/optimizer/manualOperations';
+import {
+  detectFixedStopOverlap,
+  getFixedStopEndTime,
+  getFixedStopsForDate,
+  removeFixedStop,
+  upsertFixedStop,
+} from '../utils/fixedStops';
 import {
   applyAnchorLocationPatch,
   createInitialTripConfig,
@@ -318,6 +327,7 @@ export function useWorkspaceActions({
   };
 
   // Reset a customized day back to inheriting Global criteria -> re-optimizes ONLY that day!
+  // Fixed/booked stops on that date are ALWAYS preserved (only global reset clears them).
   const handleResetDayOverride = (dateIso: string) => {
     const nextOverrides = { ...(tripConfig.dayOverrides || {}) };
     delete nextOverrides[dateIso];
@@ -346,6 +356,24 @@ export function useWorkspaceActions({
       void dbSet(DB_KEYS.ITINERARIES, updatedPlan);
     } else {
       regenerateItineraryForArea(areaPlaces, nextConfig);
+    }
+
+    const keptFixedCount = getFixedStopsForDate(nextConfig.fixedStops, dateIso).length;
+    if (keptFixedCount > 0) {
+      showQuickToast(
+        tx(
+          `Criteri del giorno ripristinati da Globale. ${
+            keptFixedCount === 1
+              ? 'La tappa prenotata/fissata di questo giorno è rimasta bloccata'
+              : `Le ${keptFixedCount} tappe prenotate/fissate di questo giorno sono rimaste bloccate`
+          } (solo «Ripristina tutto ai predefiniti» le rimuove).`,
+          `Day criteria reset to Global. ${
+            keptFixedCount === 1
+              ? 'The booked/fixed stop on this day remains locked'
+              : `All ${keptFixedCount} booked/fixed stops on this day remain locked`
+          } (only "Reset all to defaults" removes them).`
+        )
+      );
     }
   };
 
@@ -395,8 +423,10 @@ export function useWorkspaceActions({
   };
 
   // Global reset to factory defaults (keeping ONLY destination/bounds/polygon + start/end dates)
+  // Also clears all fixed/booked stops as explicitly warned in the UI.
   const handleResetGlobalDefaults = useCallback(() => {
     const current = tripConfigRef.current;
+    const previousFixedCount = (current.fixedStops || []).length;
     const defaults = createInitialTripConfig();
     const allEnabledLists = lists.map((l) => ({ ...l, enabled: true }));
     persistLists(allEnabledLists);
@@ -415,6 +445,7 @@ export function useWorkspaceActions({
       daysCount: current.daysCount,
       dailyAnchors: undefined,
       excludedPlaceIds: undefined,
+      fixedStops: [],
       variationSeed: 0,
       dayOverrides: {},
       enabledListIds: allEnabledIds,
@@ -430,7 +461,15 @@ export function useWorkspaceActions({
     regenerateItineraryForArea(freshArea, resetCfg, membersRef.current, allEnabledIds);
     showQuickToast(
       langRef.current === 'en'
-        ? 'Global and all daily settings reset to defaults (destination and dates kept).'
+        ? previousFixedCount > 0
+          ? `Global and all daily settings reset to defaults, including ${previousFixedCount} booked/fixed ${
+              previousFixedCount === 1 ? 'stop' : 'stops'
+            } (destination and dates kept).`
+          : 'Global and all daily settings reset to defaults (destination and dates kept).'
+        : previousFixedCount > 0
+        ? `Impostazioni globali e giornaliere ripristinate ai predefiniti, incluse ${previousFixedCount} ${
+            previousFixedCount === 1 ? 'tappa prenotata/fissata' : 'tappe prenotate/fissate'
+          } (meta e date mantenute).`
         : 'Impostazioni globali e di tutti i giorni ripristinate ai predefiniti (meta e date mantenute).'
     );
   }, [
@@ -443,6 +482,208 @@ export function useWorkspaceActions({
     showQuickToast,
     tripConfigRef,
   ]);
+
+  // Upsert (lock or update) a fixed/booked stop pinned to a real calendar date, start time, and duration
+  const handleUpsertFixedStop = useCallback(
+    (
+      booking: FixedStopBooking,
+      options?: { preserveCurrentDayLayout?: boolean }
+    ): boolean => {
+      const currentCfg = tripConfigRef.current;
+      const conflict = detectFixedStopOverlap(currentCfg.fixedStops, booking);
+      if (conflict) {
+        const conflictEnd = getFixedStopEndTime(conflict);
+        showQuickToast(
+          tx(
+            `Sovrapposizione con «${conflict.placeSnapshot.title}» (${conflict.startTime}–${conflictEnd}). Scegli un altro orario.`,
+            `Overlaps with "${conflict.placeSnapshot.title}" (${conflict.startTime}–${conflictEnd}). Pick another time.`
+          ),
+          'error'
+        );
+        return false;
+      }
+
+      const nextFixedStops = upsertFixedStop(currentCfg.fixedStops, booking);
+      const nextExcluded = (currentCfg.excludedPlaceIds || []).filter(
+        (id) => id !== booking.placeId
+      );
+      const nextConfig: TripConfig = {
+        ...currentCfg,
+        enabledListIds: enabledListIdsRef.current,
+        fixedStops: nextFixedStops,
+        excludedPlaceIds: nextExcluded.length > 0 ? nextExcluded : undefined,
+      };
+
+      tripConfigRef.current = nextConfig;
+      setTripConfig(nextConfig);
+      void dbSet(DB_KEYS.TRIP_CONFIG, nextConfig);
+
+      const currentItins = itinerariesRef.current;
+      const targetDayIdx = currentItins.findIndex((d) => d.dateIso === booking.dateIso);
+
+      // Remove any duplicate active occurrence of this place on OTHER days
+      let workingItins = currentItins.map((day, idx) => {
+        if (idx === targetDayIdx) return day;
+        const hasActiveOnOtherDay = day.stops.some(
+          (s) =>
+            !s.removedState &&
+            !s.anchorKind &&
+            (s.placeId === booking.placeId || s.place.id === booking.placeId)
+        );
+        if (!hasActiveOnOtherDay) return day;
+        const cleanedStops = day.stops.filter(
+          (s) =>
+            s.anchorKind ||
+            s.removedState ||
+            (s.placeId !== booking.placeId && s.place.id !== booking.placeId)
+        );
+        return recalculateDayTimes({ ...day, stops: cleanedStops }, nextConfig);
+      });
+
+      if (targetDayIdx >= 0) {
+        const targetDay = workingItins[targetDayIdx];
+        const existingStopIdx = targetDay.stops.findIndex(
+          (s) =>
+            !s.removedState &&
+            !s.anchorKind &&
+            (s.placeId === booking.placeId || s.place.id === booking.placeId)
+        );
+
+        if (options?.preserveCurrentDayLayout && existingStopIdx >= 0) {
+          const updatedStops = targetDay.stops.map((s, idx) =>
+            idx === existingStopIdx
+              ? {
+                  ...s,
+                  durationMinutes: booking.durationMinutes,
+                  arrivalTime: booking.startTime,
+                  departureTime: getFixedStopEndTime(booking),
+                  fixedBooking: booking,
+                }
+              : s
+          );
+          workingItins = workingItins.map((d, idx) =>
+            idx === targetDayIdx
+              ? recalculateDayTimes({ ...d, stops: updatedStops }, nextConfig)
+              : d
+          );
+        } else {
+          const currentArea = filterPlacesByArea(
+            allPlacesRef.current,
+            nextConfig.destinationCenter,
+            nextConfig.destinationBounds,
+            nextConfig.areaType || 'city',
+            nextConfig.customPolygon
+          );
+          const allPlacesIncludingTarget = currentArea.some((p) => p.id === booking.placeId)
+            ? currentArea
+            : [
+                ...currentArea,
+                ...allPlacesRef.current.filter((p) => p.id === booking.placeId),
+              ];
+          workingItins = optimizeSingleDay(
+            allPlacesIncludingTarget,
+            membersRef.current,
+            nextConfig,
+            workingItins,
+            targetDayIdx
+          );
+        }
+      }
+
+      itinerarySnapshotLockedRef.current = true;
+      itinerariesRef.current = workingItins;
+      setItineraries(workingItins);
+      void dbSet(DB_KEYS.ITINERARIES, workingItins);
+
+      const endTime = getFixedStopEndTime(booking);
+      if (targetDayIdx >= 0) {
+        const dayNum = workingItins[targetDayIdx].dayNumber;
+        showQuickToast(
+          tx(
+            `«${booking.placeSnapshot.title}» fissata in G${dayNum} (${booking.startTime}–${endTime}). Resterà bloccata anche dopo le ottimizzazioni.`,
+            `"${booking.placeSnapshot.title}" locked on D${dayNum} (${booking.startTime}–${endTime}). It will stay pinned through optimizations.`
+          )
+        );
+      } else {
+        showQuickToast(
+          tx(
+            `«${booking.placeSnapshot.title}» prenotata per il ${booking.dateIso} (${booking.startTime}–${endTime}). Fuori dalle date attuali del viaggio.`,
+            `"${booking.placeSnapshot.title}" booked for ${booking.dateIso} (${booking.startTime}–${endTime}). Outside current trip dates.`
+          )
+        );
+      }
+      return true;
+    },
+    [
+      allPlacesRef,
+      enabledListIdsRef,
+      itinerariesRef,
+      itinerarySnapshotLockedRef,
+      membersRef,
+      setItineraries,
+      setTripConfig,
+      showQuickToast,
+      tripConfigRef,
+      tx,
+    ]
+  );
+
+  // Unlock (remove fixed booking lock) while keeping the stop in its current timeline slot
+  const handleRemoveFixedStop = useCallback(
+    (placeId: string) => {
+      const currentCfg = tripConfigRef.current;
+      const existing = (currentCfg.fixedStops || []).find((fs) => fs.placeId === placeId);
+      const nextFixedStops = removeFixedStop(currentCfg.fixedStops, placeId);
+      const nextConfig: TripConfig = {
+        ...currentCfg,
+        fixedStops: nextFixedStops,
+      };
+
+      tripConfigRef.current = nextConfig;
+      setTripConfig(nextConfig);
+      void dbSet(DB_KEYS.TRIP_CONFIG, nextConfig);
+
+      let touchedItinerary = false;
+      const nextItins = itinerariesRef.current.map((day) => {
+        const hasLocked = day.stops.some(
+          (s) => (s.placeId === placeId || s.place.id === placeId) && Boolean(s.fixedBooking)
+        );
+        if (!hasLocked) return day;
+        touchedItinerary = true;
+        const clearedStops = day.stops.map((s) =>
+          s.placeId === placeId || s.place.id === placeId
+            ? { ...s, fixedBooking: undefined, fixedConflictMinutes: undefined }
+            : s
+        );
+        return recalculateDayTimes({ ...day, stops: clearedStops }, nextConfig);
+      });
+
+      if (touchedItinerary) {
+        itinerarySnapshotLockedRef.current = true;
+        itinerariesRef.current = nextItins;
+        setItineraries(nextItins);
+        void dbSet(DB_KEYS.ITINERARIES, nextItins);
+      }
+
+      if (existing) {
+        showQuickToast(
+          tx(
+            `Blocco rimosso per «${existing.placeSnapshot.title}». Ora puoi spostarla o ri-ottimizzarla liberamente.`,
+            `Lock removed for "${existing.placeSnapshot.title}". You can now move or re-optimize it freely.`
+          )
+        );
+      }
+    },
+    [
+      itinerariesRef,
+      itinerarySnapshotLockedRef,
+      setItineraries,
+      setTripConfig,
+      showQuickToast,
+      tripConfigRef,
+      tx,
+    ]
+  );
 
   const handleCompleteAnchorPick = (location: AnchorLocation) => {
     if (anchorPickRequest) {
@@ -775,6 +1016,8 @@ export function useWorkspaceActions({
     handleApplyAnchorLocation,
     handleRequestPickAnchorOnMap,
     handleResetGlobalDefaults,
+    handleUpsertFixedStop,
+    handleRemoveFixedStop,
     handleCompleteAnchorPick,
     handleCancelAnchorPick,
     handleOptimizeSingleDay,

@@ -1,5 +1,6 @@
 import {
   DayItinerary,
+  FixedStopBooking,
   GroupMember,
   ItineraryStop,
   MustSeeWarning,
@@ -11,6 +12,11 @@ import {
   getWeekdayFromIso,
   isPlaceOpenAnyTimeOnWeekday,
 } from '../openingHours';
+import {
+  clampFixedDuration,
+  getFixedStopStartMinutes,
+  getFixedStopsForDate,
+} from '../fixedStops';
 import { formatMinutesClock, parseHHMMToMinutes } from '../timeUtils';
 import { normalizeTimeWindow } from '../timeWindow';
 import { getPlaceVoteStatus } from './groupScoring';
@@ -115,7 +121,7 @@ export function evaluateMustSeeWarnings(
 }
 
 /**
- * Simulates a candidate stop sequence for a day and returns the first non-anchor active stop
+ * Simulates a candidate stop sequence for a day and returns the first non-anchor, non-fixed active stop
  * that would fall outside its published Google Maps opening hours, or null if all stops are valid.
  */
 export function findFirstClosedStopInSequence(
@@ -125,6 +131,9 @@ export function findFirstClosedStopInSequence(
 ): ClosedStopViolation | null {
   const eff = resolveEffectiveDayConfig(config, day.dateIso);
   const weekday = typeof day.weekday === 'number' ? day.weekday : getWeekdayFromIso(day.dateIso);
+  const fixedForDay = new Map<string, FixedStopBooking>(
+    getFixedStopsForDate(config.fixedStops, day.dateIso).map((fs) => [fs.placeId, fs])
+  );
   let currentMins = parseHHMMToMinutes(eff.startTime || '08:30');
   let lastActive: ItineraryStop | null = null;
 
@@ -152,6 +161,15 @@ export function findFirstClosedStopInSequence(
     }
     if (stop.anchorKind === 'midday_break') {
       currentMins += Math.max(15, Math.min(240, stop.durationMinutes || 60));
+      lastActive = stop;
+      continue;
+    }
+
+    const activeFixed = fixedForDay.get(stop.placeId) || stop.fixedBooking;
+    if (activeFixed) {
+      const fixedStartMins = getFixedStopStartMinutes(activeFixed);
+      const fixedDur = clampFixedDuration(activeFixed.durationMinutes);
+      currentMins = Math.max(currentMins, fixedStartMins + fixedDur);
       lastActive = stop;
       continue;
     }
@@ -339,12 +357,17 @@ export function findBestAlternativeDayForStop(
 
 /**
  * Pure schedule recalculation for a single DayItinerary using per-day effective config +
- * live opening hours evaluation. Tracks unwrapped monotonic `currentMins` so late-night
- * schedules past midnight evaluate accurately.
+ * live opening hours evaluation + hard-locked fixed stops preservation.
+ * Tracks unwrapped monotonic `currentMins` so late-night schedules past midnight evaluate accurately.
  */
 export function recalculateDayTimes(day: DayItinerary, config: TripConfig): DayItinerary {
   const eff = resolveEffectiveDayConfig(config, day.dateIso);
   const weekday = typeof day.weekday === 'number' ? day.weekday : getWeekdayFromIso(day.dateIso);
+  const hasConfigFixedList = Array.isArray(config.fixedStops);
+  const fixedForDay = new Map<string, FixedStopBooking>(
+    getFixedStopsForDate(config.fixedStops, day.dateIso).map((fs) => [fs.placeId, fs])
+  );
+
   let currentMins = parseHHMMToMinutes(eff.startTime || '08:30');
   let totalDist = 0;
   let totalTransitMins = 0;
@@ -358,6 +381,7 @@ export function recalculateDayTimes(day: DayItinerary, config: TripConfig): DayI
         ...stop,
         stopIndex: idx + 1,
         transitFromPrevious: undefined,
+        fixedConflictMinutes: undefined,
       };
     }
 
@@ -375,6 +399,7 @@ export function recalculateDayTimes(day: DayItinerary, config: TripConfig): DayI
         transitFromPrevious: undefined,
         openingStatus: openEval.status,
         openingSummary: openEval.summary,
+        fixedConflictMinutes: undefined,
       };
     }
 
@@ -397,13 +422,12 @@ export function recalculateDayTimes(day: DayItinerary, config: TripConfig): DayI
       currentMins += leg.durationMinutes;
     }
 
-    const arrivalMins = currentMins;
-    const arrivalTime = formatMinutesClock(arrivalMins);
-    if (!firstActiveArrivalTime) {
-      firstActiveArrivalTime = arrivalTime;
-    }
-
     if (stop.anchorKind === 'morning_start' || stop.anchorKind === 'evening_return') {
+      const arrivalMins = currentMins;
+      const arrivalTime = formatMinutesClock(arrivalMins);
+      if (!firstActiveArrivalTime) {
+        firstActiveArrivalTime = arrivalTime;
+      }
       const nextStop: ItineraryStop = {
         ...stop,
         stopIndex: idx + 1,
@@ -413,6 +437,8 @@ export function recalculateDayTimes(day: DayItinerary, config: TripConfig): DayI
         transitFromPrevious: transitInfo,
         openingStatus: undefined,
         openingSummary: undefined,
+        fixedBooking: undefined,
+        fixedConflictMinutes: undefined,
       };
       lastActiveStop = nextStop;
       lastActiveArrivalMins = arrivalMins;
@@ -420,6 +446,11 @@ export function recalculateDayTimes(day: DayItinerary, config: TripConfig): DayI
     }
 
     if (stop.anchorKind === 'midday_break') {
+      const arrivalMins = currentMins;
+      const arrivalTime = formatMinutesClock(arrivalMins);
+      if (!firstActiveArrivalTime) {
+        firstActiveArrivalTime = arrivalTime;
+      }
       const breakDur = Math.max(15, Math.min(240, stop.durationMinutes || 60));
       currentMins = arrivalMins + breakDur;
       const departureTime = formatMinutesClock(currentMins);
@@ -432,10 +463,56 @@ export function recalculateDayTimes(day: DayItinerary, config: TripConfig): DayI
         transitFromPrevious: transitInfo,
         openingStatus: undefined,
         openingSummary: undefined,
+        fixedBooking: undefined,
+        fixedConflictMinutes: undefined,
       };
       lastActiveStop = nextStop;
       lastActiveArrivalMins = arrivalMins;
       return nextStop;
+    }
+
+    // Resolve whether this stop is hard-locked as a fixed booking on this calendar date
+    const activeFixed = hasConfigFixedList
+      ? fixedForDay.get(stop.placeId)
+      : stop.fixedBooking;
+
+    if (activeFixed) {
+      const fixedStartMins = getFixedStopStartMinutes(activeFixed);
+      const dur = clampFixedDuration(activeFixed.durationMinutes);
+      const fixedEndMins = fixedStartMins + dur;
+      const conflictMins =
+        lastActiveStop && currentMins > fixedStartMins ? currentMins - fixedStartMins : 0;
+
+      const arrivalTime = formatMinutesClock(fixedStartMins);
+      const departureTime = formatMinutesClock(fixedEndMins);
+      if (!firstActiveArrivalTime) {
+        firstActiveArrivalTime = arrivalTime;
+      }
+
+      const openEval = evaluatePlaceOpening(stop.place, weekday, fixedStartMins, dur);
+      currentMins = Math.max(currentMins, fixedEndMins);
+
+      const nextStop: ItineraryStop = {
+        ...stop,
+        stopIndex: idx + 1,
+        arrivalTime,
+        departureTime,
+        durationMinutes: dur,
+        transitFromPrevious: transitInfo,
+        openingStatus: openEval.status,
+        openingSummary: openEval.summary,
+        fixedBooking: activeFixed,
+        fixedConflictMinutes: conflictMins > 0 ? conflictMins : undefined,
+      };
+      lastActiveStop = nextStop;
+      lastActiveArrivalMins = fixedStartMins;
+      return nextStop;
+    }
+
+    const arrivalMins = currentMins;
+    const arrivalTime = formatMinutesClock(arrivalMins);
+    if (!firstActiveArrivalTime) {
+      firstActiveArrivalTime = arrivalTime;
     }
 
     currentMins = arrivalMins + stop.durationMinutes;
@@ -456,6 +533,8 @@ export function recalculateDayTimes(day: DayItinerary, config: TripConfig): DayI
       transitFromPrevious: transitInfo,
       openingStatus: openEval.status,
       openingSummary: openEval.summary,
+      fixedBooking: undefined,
+      fixedConflictMinutes: undefined,
     };
     lastActiveStop = nextStop;
     lastActiveArrivalMins = arrivalMins;
@@ -490,7 +569,8 @@ export function computeDropTargetIndex(
 
 /**
  * Pure helper that moves a single movable stop from `fromIdx` to `toIdx` (0-based),
- * strictly keeping `morning_start` pinned at the start and `evening_return` pinned at the end.
+ * strictly keeping `morning_start` pinned at the start, `evening_return` pinned at the end,
+ * and preventing fixed/booked stops from being dragged.
  * Returns null if the stop is not movable or the move would be a no-op.
  */
 export function reorderStopInDayStops(
@@ -502,6 +582,7 @@ export function reorderStopInDayStops(
   if (
     !source ||
     source.removedState ||
+    source.fixedBooking ||
     source.anchorKind === 'morning_start' ||
     source.anchorKind === 'evening_return'
   ) {
@@ -576,7 +657,7 @@ export function moveStopToSpecificDay({
   const sourceDay = itineraries[sourceDayIdx];
   const targetDay = itineraries[targetDayIdx];
   const targetStop = sourceDay.stops[stopIndex - 1];
-  if (!targetStop || targetStop.removedState || targetStop.anchorKind) {
+  if (!targetStop || targetStop.removedState || targetStop.anchorKind || targetStop.fixedBooking) {
     return { status: 'invalid' };
   }
 

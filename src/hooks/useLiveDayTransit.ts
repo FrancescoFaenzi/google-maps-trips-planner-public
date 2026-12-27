@@ -32,6 +32,7 @@ export interface LiveDayScheduleEntry {
   legDurationMinutes?: number;
   legDistanceMeters?: number;
   usedRealDuration: boolean;
+  fixedConflictMinutes?: number;
 }
 
 export interface LiveDaySchedule {
@@ -316,6 +317,41 @@ export function useLiveDayTransit(
         totalTransitMins += legDurationMinutes;
         totalDistanceMeters += legDistanceMeters;
         runningMins += legDurationMinutes;
+      }
+
+      // Fixed / booked stops ALWAYS keep their locked startTime & departureTime
+      if (stop.fixedBooking) {
+        const fixedStartMins = parseHHMMToMinutes(stop.fixedBooking.startTime, runningMins);
+        const dur = stop.fixedBooking.durationMinutes || stop.durationMinutes;
+        const fixedEndMins = fixedStartMins + dur;
+        const liveConflict =
+          prevActive && runningMins > fixedStartMins ? runningMins - fixedStartMins : 0;
+        const arrivalTime = formatMinutesClock(fixedStartMins);
+        const departureTime = formatMinutesClock(fixedEndMins);
+
+        if (!firstActiveStartTime) {
+          firstActiveStartTime = arrivalTime;
+        }
+        runningMins = Math.max(runningMins, fixedEndMins);
+
+        byIdx[i] = {
+          arrivalTime,
+          departureTime,
+          prevDepartureTime,
+          cacheKey,
+          realRoute,
+          isEstimatedFallback,
+          fallbackReason,
+          routeSource,
+          legDurationMinutes,
+          legDistanceMeters,
+          usedRealDuration,
+          fixedConflictMinutes: liveConflict > 0 ? liveConflict : undefined,
+        };
+        lastActiveArrivalTime = arrivalTime;
+        prevActive = stop;
+        prevActiveDepartureClock = departureTime;
+        continue;
       }
 
       const arrivalTime = formatMinutesClock(runningMins);

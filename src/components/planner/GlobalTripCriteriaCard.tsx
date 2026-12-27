@@ -244,21 +244,39 @@ export const GlobalTripCriteriaCard: React.FC<GlobalTripCriteriaCardProps> = ({
                 type="button"
                 onClick={() => onSetConfirmGlobalReset(true)}
                 className="flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold text-slate-600 hover:text-rose-700 bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 rounded-xl transition-colors cursor-pointer whitespace-nowrap"
-                title={tx(
-                  'Ripristina tutte le opzioni globali e di tutti i giorni ai valori predefiniti (mantiene solo meta e date)',
-                  'Reset all global and per-day options to defaults (keeps destination and dates)'
-                )}
+                title={
+                  (config.fixedStops || []).length > 0
+                    ? tx(
+                        `Ripristina tutte le opzioni globali, giornaliere e rimuove le ${(config.fixedStops || []).length} tappe prenotate/fissate (mantiene solo meta e date)`,
+                        `Reset all global and per-day options and clear ${(config.fixedStops || []).length} booked/fixed stops (keeps destination and dates)`
+                      )
+                    : tx(
+                        'Ripristina tutte le opzioni globali e di tutti i giorni ai valori predefiniti (mantiene solo meta e date)',
+                        'Reset all global and per-day options to defaults (keeps destination and dates)'
+                      )
+                }
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>{tx('Ripristina tutto ai predefiniti', 'Reset all to defaults')}</span>
               </button>
             ) : (
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-xs">
-                <span className="font-semibold text-rose-900 whitespace-nowrap">
-                  {tx(
-                    'Reset globale (tieni meta e date)?',
-                    'Global reset (keep destination & dates)?'
-                  )}
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-xs flex-wrap">
+                <span className="font-semibold text-rose-900">
+                  {(config.fixedStops || []).length > 0
+                    ? tx(
+                        `Reset globale (rimuove anche ${(config.fixedStops || []).length} ${
+                          (config.fixedStops || []).length === 1
+                            ? 'tappa prenotata/fissata'
+                            : 'tappe prenotate/fissate'
+                        })?`,
+                        `Global reset (also clears ${(config.fixedStops || []).length} booked/fixed ${
+                          (config.fixedStops || []).length === 1 ? 'stop' : 'stops'
+                        })?`
+                      )
+                    : tx(
+                        'Reset globale (tieni meta e date)?',
+                        'Global reset (keep destination & dates)?'
+                      )}
                 </span>
                 <button
                   type="button"

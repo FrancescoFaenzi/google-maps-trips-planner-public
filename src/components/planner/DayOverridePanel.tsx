@@ -1,5 +1,5 @@
 import React from 'react';
-import { Minus, Plus, RotateCcw, Sliders, Sparkles } from 'lucide-react';
+import { Lock, Minus, Plus, RotateCcw, Sliders, Sparkles } from 'lucide-react';
 import { DailyPaceConfig, DayItinerary, DayOverrideConfig, TripConfig } from '../../types/trip';
 import {
   PACE_PRESETS,
@@ -19,6 +19,7 @@ interface DayOverridePanelProps {
   isDayTimeWindowCustomized: boolean;
   dayPresetId: string;
   dayFeedback: string | null;
+  fixedStopsCountForDay?: number;
   onResetDayOverride: (dateIso: string) => void;
   onOptimizeActiveDay: () => void;
   onUpdateDayOverride: (dateIso: string, patch: Partial<DayOverrideConfig>) => void;
@@ -34,6 +35,7 @@ export const DayOverridePanel: React.FC<DayOverridePanelProps> = ({
   isDayTimeWindowCustomized,
   dayPresetId,
   dayFeedback,
+  fixedStopsCountForDay = 0,
   onResetDayOverride,
   onOptimizeActiveDay,
   onUpdateDayOverride,
@@ -75,10 +77,17 @@ export const DayOverridePanel: React.FC<DayOverridePanelProps> = ({
                   type="button"
                   onClick={() => onResetDayOverride(activeDay.dateIso)}
                   className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md transition-colors cursor-pointer"
-                  title={tx(
-                    'Annulla personalizzazioni di questo giorno e torna alle scelte globali',
-                    'Discard overrides for this day and inherit global settings'
-                  )}
+                  title={
+                    fixedStopsCountForDay > 0
+                      ? tx(
+                          'Annulla personalizzazioni di questo giorno e torna alle scelte globali. Le tappe prenotate/fissate di questo giorno resteranno bloccate.',
+                          'Discard overrides for this day and inherit global settings. Booked/fixed stops on this day will remain locked.'
+                        )
+                      : tx(
+                          'Annulla personalizzazioni di questo giorno e torna alle scelte globali',
+                          'Discard overrides for this day and inherit global settings'
+                        )
+                  }
                 >
                   <RotateCcw className="w-3 h-3" />
                   <span>{tx('Ripristina da Globale', 'Reset to Global')}</span>
@@ -118,6 +127,24 @@ export const DayOverridePanel: React.FC<DayOverridePanelProps> = ({
           </button>
         </div>
       </div>
+
+      {fixedStopsCountForDay > 0 && (
+        <div className="mt-3 px-3 py-2 rounded-lg bg-indigo-50/70 border border-indigo-200 text-xs text-indigo-950 flex items-start gap-2">
+          <Lock className="w-3.5 h-3.5 text-indigo-600 shrink-0 mt-0.5" />
+          <span>
+            {tx(
+              `Questo giorno ha ${fixedStopsCountForDay} ${
+                fixedStopsCountForDay === 1
+                  ? 'tappa prenotata/fissata'
+                  : 'tappe prenotate/fissate'
+              }: resterà invariata anche usando «Ottimizza» o «Ripristina da Globale». Solo la modifica manuale o «Ripristina tutto ai predefiniti» la rimuove.`,
+              `This day has ${fixedStopsCountForDay} booked/fixed ${
+                fixedStopsCountForDay === 1 ? 'stop' : 'stops'
+              }: it stays locked even after "Optimize" or "Reset to Global". Only manual edits or "Reset all to defaults" remove it.`
+            )}
+          </span>
+        </div>
+      )}
 
       {dayFeedback && (
         <div className="mt-3 px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800">

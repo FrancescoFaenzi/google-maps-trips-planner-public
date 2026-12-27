@@ -17,6 +17,12 @@ import {
   reorderStopInDayStops,
 } from '../utils/optimizer/manualOperations';
 import { resolveEffectiveDayConfig } from '../utils/optimizer/transitAndConfig';
+import {
+  clampFixedDuration,
+  detectFixedStopOverlap,
+  getFixedStopEndTime,
+  upsertFixedStop,
+} from '../utils/fixedStops';
 import { addMinutesFromClock } from '../utils/timeUtils';
 import { AppLanguage, localizeOpeningSummary } from '../i18n/LanguageContext';
 
@@ -143,7 +149,7 @@ export function useItineraryEditing({
 
       const arr = sourceDay.stops;
       const i = stopIndex - 1;
-      if (!arr[i] || arr[i].removedState) return;
+      if (!arr[i] || arr[i].removedState || arr[i].fixedBooking) return;
       if (arr[i].anchorKind === 'morning_start' || arr[i].anchorKind === 'evening_return') return;
 
       const step = direction === 'up' ? -1 : 1;
@@ -173,7 +179,7 @@ export function useItineraryEditing({
     ) => {
       const sourceDay = itineraries.find((d) => d.dayNumber === sourceDayNumber);
       const targetStop = sourceDay?.stops[stopIndex - 1];
-      if (!sourceDay || !targetStop || targetStop.removedState || targetStop.anchorKind) return;
+      if (!sourceDay || !targetStop || targetStop.removedState || targetStop.anchorKind || targetStop.fixedBooking) return;
 
       const existingExcluded = tripConfigRef.current.excludedPlaceIds || [];
       let activeCfg = tripConfigRef.current;
@@ -274,7 +280,7 @@ export function useItineraryEditing({
     (dayNumber: number, stopIndex: number) => {
       const sourceDay = itineraries.find((d) => d.dayNumber === dayNumber);
       const target = sourceDay?.stops[stopIndex - 1];
-      if (!sourceDay || !target || target.removedState || target.anchorKind) return;
+      if (!sourceDay || !target || target.removedState || target.anchorKind || target.fixedBooking) return;
 
       const existingExcluded = tripConfigRef.current.excludedPlaceIds || [];
       const nextExcluded = existingExcluded.includes(target.placeId)
@@ -322,7 +328,7 @@ export function useItineraryEditing({
       const sourceDayIndex = itineraries.findIndex((d) => d.dayNumber === dayNumber);
       const sourceDay = sourceDayIndex >= 0 ? itineraries[sourceDayIndex] : undefined;
       const target = sourceDay?.stops[stopIndex - 1];
-      if (!sourceDay || !target || target.removedState || target.anchorKind) return;
+      if (!sourceDay || !target || target.removedState || target.anchorKind || target.fixedBooking) return;
 
       const best = findBestAlternativeDayForStop(
         target.place,
@@ -641,7 +647,7 @@ export function useItineraryEditing({
     ): boolean => {
       const sourceDay = itineraries.find((d) => d.dayNumber === dayNumber);
       const target = sourceDay?.stops[stopIndex - 1];
-      if (!sourceDay || !target || target.removedState || target.anchorKind) return false;
+      if (!sourceDay || !target || target.removedState || target.anchorKind || target.fixedBooking) return false;
 
       const nowIso = new Date().toISOString();
       const originalSnapshot = target.replacedOriginal || {
@@ -996,6 +1002,42 @@ export function useItineraryEditing({
     (dayNumber: number, stopIndex: number, deltaMinutes: number) => {
       const sourceDay = itineraries.find((d) => d.dayNumber === dayNumber);
       if (!sourceDay) return;
+      const targetStop = sourceDay.stops[stopIndex - 1];
+      if (!targetStop || targetStop.removedState) return;
+
+      let activeCfg = tripConfigRef.current;
+      let syncedFixedBooking = targetStop.fixedBooking;
+
+      if (syncedFixedBooking) {
+        const nextDur = clampFixedDuration(targetStop.durationMinutes + deltaMinutes);
+        const overlap = detectFixedStopOverlap(activeCfg.fixedStops, {
+          placeId: targetStop.placeId,
+          dateIso: sourceDay.dateIso,
+          startTime: syncedFixedBooking.startTime,
+          durationMinutes: nextDur,
+        });
+        if (overlap) {
+          showQuickToast(
+            tx(
+              `Durata bloccata: si sovrapporrebbe alla tappa fissata «${overlap.placeSnapshot.title}» (${overlap.startTime}–${getFixedStopEndTime(overlap)}).`,
+              `Duration blocked: it would overlap fixed stop "${overlap.placeSnapshot.title}" (${overlap.startTime}–${getFixedStopEndTime(overlap)}).`
+            ),
+            'error'
+          );
+          return;
+        }
+        const updatedBooking = {
+          ...syncedFixedBooking,
+          durationMinutes: nextDur,
+          lockedAt: new Date().toISOString(),
+          placeSnapshot: targetStop.place,
+        };
+        syncedFixedBooking = updatedBooking;
+        activeCfg = {
+          ...activeCfg,
+          fixedStops: upsertFixedStop(activeCfg.fixedStops, updatedBooking),
+        };
+      }
 
       let syncedMidday: { dateIso: string; durationMinutes: number } | null = null;
       const arr = sourceDay.stops.map((s, idx) => {
@@ -1005,13 +1047,20 @@ export function useItineraryEditing({
           syncedMidday = { dateIso: sourceDay.dateIso, durationMinutes: nextDur };
           return { ...s, durationMinutes: nextDur };
         }
+        if (syncedFixedBooking) {
+          return {
+            ...s,
+            durationMinutes: syncedFixedBooking.durationMinutes,
+            fixedBooking: syncedFixedBooking,
+          };
+        }
         return {
           ...s,
           durationMinutes: Math.max(15, Math.min(300, s.durationMinutes + deltaMinutes)),
         };
       });
 
-      const violation = findFirstClosedStopInSequence(sourceDay, arr, tripConfigRef.current);
+      const violation = findFirstClosedStopInSequence(sourceDay, arr, activeCfg);
       if (violation) {
         const localizedSummary = localizeOpeningSummary(violation.summary, lang) || violation.summary;
         showQuickToast(
@@ -1024,21 +1073,27 @@ export function useItineraryEditing({
         return;
       }
 
+      if (targetStop.fixedBooking) {
+        tripConfigRef.current = activeCfg;
+        setTripConfig(activeCfg);
+        void dbSet(DB_KEYS.TRIP_CONFIG, activeCfg);
+      }
+
       updateItinerariesPersist(
         itineraries.map((day) =>
           day.dayNumber === dayNumber
-            ? recalculateDayTimes({ ...day, stops: arr }, tripConfigRef.current)
+            ? recalculateDayTimes({ ...day, stops: arr }, activeCfg)
             : day
         )
       );
 
       if (syncedMidday) {
         const { dateIso, durationMinutes } = syncedMidday;
-        const prevOv = tripConfigRef.current.dayOverrides?.[dateIso] || {};
+        const prevOv = activeCfg.dayOverrides?.[dateIso] || {};
         const nextCfg: TripConfig = {
-          ...tripConfigRef.current,
+          ...activeCfg,
           dayOverrides: {
-            ...(tripConfigRef.current.dayOverrides || {}),
+            ...(activeCfg.dayOverrides || {}),
             [dateIso]: {
               ...prevOv,
               dailyAnchors: {
