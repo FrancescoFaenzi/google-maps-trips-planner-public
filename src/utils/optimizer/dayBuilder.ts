@@ -5,7 +5,14 @@ import {
   getFixedStopStartMinutes,
   hydrateFixedStopPlace,
   inferFixedMealSlot,
+  snapDurationMinutes,
 } from '../fixedStops';
+import { extractNeighborhoodKey } from '../neighborhood';
+import {
+  estimateDaylightWindow,
+  getPreferredOutdoorSlot,
+  scoreOutdoorTimeSlot,
+} from '../solarDaylight';
 import { DEFAULT_START_TIME, normalizeTimeWindow } from '../timeWindow';
 import {
   TimeSlotKind,
@@ -75,6 +82,8 @@ export function buildSingleDayItinerary(params: {
   guaranteedMustSees?: SavedPlace[];
   fixedStops?: FixedStopBooking[];
   placesById?: Map<string, SavedPlace>;
+  lockedStopDurations?: Record<string, number>;
+  hardReservedIds?: Set<string>;
 }): DayItinerary {
   const {
     dayIdx,
@@ -87,12 +96,64 @@ export function buildSingleDayItinerary(params: {
     guaranteedMustSees = [],
     fixedStops = [],
     placesById,
+    lockedStopDurations,
+    hardReservedIds,
   } = params;
   const weekday = getWeekdayFromIso(dateIso);
   const pace = eff.dailyPaceConfig;
   const variationSeed = eff.variationSeed;
   const routingProfile = getRoutingProfile(eff.travelMode, eff.allowedTransitOptions);
+  const isWalkingOnly = routingProfile.preferDenseWalkablePockets;
   const todayChosenIds = new Set<string>();
+
+  // Determine the day's home neighborhood key from fixed stops, must-sees, or closest pool place to anchor
+  const resolveAnchorNeighborhoodKey = (): string | null => {
+    if (fixedStops.length > 0) {
+      const k = extractNeighborhoodKey(hydrateFixedStopPlace(fixedStops[0], placesById));
+      if (k) return k;
+    }
+    if (guaranteedMustSees.length > 0) {
+      const k = extractNeighborhoodKey(guaranteedMustSees[0]);
+      if (k) return k;
+    }
+    let bestPlace: SavedPlace | null = null;
+    let bestD = Infinity;
+    for (const p of pools.poolSource) {
+      const d = calculateDistanceMeters(anchor.lat, anchor.lng, p.lat, p.lng);
+      if (d < bestD) {
+        bestD = d;
+        bestPlace = p;
+      }
+    }
+    return bestPlace ? extractNeighborhoodKey(bestPlace) : null;
+  };
+  let activeNeighborhoodKey: string | null = resolveAnchorNeighborhoodKey();
+
+  const daylightWindow = estimateDaylightWindow(anchor.lat, dateIso);
+  const slotToApproxMinutes = (slot?: TimeSlotKind): number => {
+    switch (slot) {
+      case 'breakfast':
+        return 540; // 09:00
+      case 'morning':
+        return 615; // 10:15
+      case 'lunch':
+        return 780; // 13:00
+      case 'afternoon':
+        return daylightWindow.season === 'winter'
+          ? 855 // 14:15 (bright before early sunset)
+          : daylightWindow.season === 'summer'
+          ? 990 // 16:30 (cooler golden light)
+          : 930; // 15:30
+      case 'aperitivo':
+        return 1080; // 18:00
+      case 'dinner':
+        return 1200; // 20:00
+      case 'evening':
+        return 1275; // 21:15
+      default:
+        return 660;
+    }
+  };
 
   // Resolve and sort today's locked/booked stops chronologically
   const sortedFixedEntries = [...fixedStops]
@@ -138,12 +199,16 @@ export function buildSingleDayItinerary(params: {
     refLat: number,
     refLng: number,
     slot?: TimeSlotKind,
-    strictRadiusMultiplier: number = 1
+    strictRadiusMultiplier: number = 1,
+    refNeighborhoodKey?: string | null,
+    allowCrossDayRepeat: boolean = false
   ): SavedPlace[] => {
     if (count <= 0 || pool.length === 0) return [];
 
     const openOrUnknown = pool.filter((p) => {
       if (todayChosenIds.has(p.id)) return false;
+      if (hardReservedIds?.has(p.id)) return false;
+      if (!allowCrossDayRepeat && (usageCount.get(p.id) || 0) > 0) return false;
       if (isPlacePermanentlyOrTempClosed(p)) return false;
       if (slot) {
         const status = checkPlaceSlotAvailability(p, weekday, slot);
@@ -175,6 +240,12 @@ export function buildSingleDayItinerary(params: {
     const hardLimit = routingProfile.hardPenaltyRadiusMeters * strictRadiusMultiplier;
     const scoreWeightMeters = Math.max(550, Math.min(2500, maxPreferred * 0.22));
     const jitterAmplitude = variationSeed > 0 ? Math.max(900, maxPreferred * 0.35) : 0;
+    const targetHood = refNeighborhoodKey !== undefined ? refNeighborhoodKey : activeNeighborhoodKey;
+    const approxSlotStart = slotToApproxMinutes(slot);
+    const sameHoodDiscountMeters = isWalkingOnly ? 1650 : 600;
+    const tightPocketDiscountMeters = isWalkingOnly ? 550 : 0;
+    const distMultiplier = isWalkingOnly ? 1.45 : 1;
+    const outdoorWeightMeters = isWalkingOnly ? 26 : 38;
 
     const scored = candidateList.map((p) => {
       const timesUsed = usageCount.get(p.id) || 0;
@@ -192,13 +263,31 @@ export function buildSingleDayItinerary(params: {
           ? scoreWeightMeters * 8
           : 0;
 
+      const candHood = extractNeighborhoodKey(p);
+      const neighborhoodBonus =
+        targetHood && candHood && targetHood === candHood
+          ? sameHoodDiscountMeters
+          : dist <= 650
+          ? tightPocketDiscountMeters
+          : 0;
+
+      const lockedDur = lockedStopDurations?.[p.id];
+      const estDwell =
+        typeof lockedDur === 'number'
+          ? snapDurationMinutes(lockedDur)
+          : getCategoryDwellTimeMinutes(p, eff.groupPace).durationMinutes;
+      const outdoorScore = scoreOutdoorTimeSlot(p, dateIso, approxSlotStart, estDwell);
+      const outdoorBonus = outdoorScore * outdoorWeightMeters;
+
       const jitter = seededJitter(p.id, variationSeed + dayIdx * 17) * jitterAmplitude;
       const cost =
         timesUsed * 500000 +
-        dist +
+        dist * distMultiplier +
         overRadiusPenalty -
         prefScore * scoreWeightMeters -
-        openBonus +
+        openBonus -
+        neighborhoodBonus -
+        outdoorBonus +
         jitter;
       return { place: p, cost };
     });
@@ -211,6 +300,10 @@ export function buildSingleDayItinerary(params: {
       chosen.push(p);
       todayChosenIds.add(p.id);
       usageCount.set(p.id, (usageCount.get(p.id) || 0) + 1);
+      if (!activeNeighborhoodKey) {
+        const pickedKey = extractNeighborhoodKey(p);
+        if (pickedKey) activeNeighborhoodKey = pickedKey;
+      }
     }
     return chosen;
   };
@@ -292,7 +385,14 @@ export function buildSingleDayItinerary(params: {
         : '⭐ Must-see';
       const openMorning = checkPlaceSlotAvailability(ms, weekday, 'morning') !== 'closed';
       const openAfternoon = checkPlaceSlotAvailability(ms, weekday, 'afternoon') !== 'closed';
-      if (openMorning && (!openAfternoon || morningActivities.length <= afternoonActivities.length)) {
+      const outdoorPref = getPreferredOutdoorSlot(ms, dateIso);
+      const preferMorning =
+        outdoorPref === 'morning'
+          ? true
+          : outdoorPref === 'afternoon'
+          ? false
+          : morningActivities.length <= afternoonActivities.length;
+      if (openMorning && (!openAfternoon || preferMorning)) {
         morningActivities.push({ place: ms, customLabel: label });
         placed = true;
       } else if (openAfternoon) {
@@ -312,17 +412,17 @@ export function buildSingleDayItinerary(params: {
   const remCafesTotal = Math.max(0, pace.cafesPerDay - usedCafesCount);
   if (remCafesTotal > 0) {
     if (eff.includeBreakfastWindow && !breakfastCafe && !hasFixedBreakfast) {
-      const bPicked = pickFromPool(pools.cafePool, 1, anchor.lat, anchor.lng, 'breakfast');
+      const bPicked = pickFromPool(pools.cafePool, 1, anchor.lat, anchor.lng, 'breakfast', 1, undefined, true);
       if (bPicked[0]) breakfastCafe = bPicked[0];
       const remAfterBreakfast = remCafesTotal - (bPicked[0] ? 1 : 0);
       if (remAfterBreakfast > 0) {
         afternoonCafes.push(
-          ...pickFromPool(pools.cafePool, remAfterBreakfast, anchor.lat, anchor.lng, 'afternoon')
+          ...pickFromPool(pools.cafePool, remAfterBreakfast, anchor.lat, anchor.lng, 'afternoon', 1, undefined, true)
         );
       }
     } else {
       afternoonCafes.push(
-        ...pickFromPool(pools.cafePool, remCafesTotal, anchor.lat, anchor.lng, 'afternoon')
+        ...pickFromPool(pools.cafePool, remCafesTotal, anchor.lat, anchor.lng, 'afternoon', 1, undefined, true)
       );
     }
   }
@@ -376,14 +476,29 @@ export function buildSingleDayItinerary(params: {
 
   const needNature = Math.max(0, pace.naturePerDay - msNatureCount);
   if (needNature > 0) {
-    const afternoonNatTarget = needNature === 1 ? 1 : Math.ceil(needNature / 2);
-    const morningNatTarget = needNature - afternoonNatTarget;
-    const aNat = pickFromPool(pools.naturePool, afternoonNatTarget, anchor.lat, anchor.lng, 'afternoon');
-    aNat.forEach((p) => afternoonActivities.push({ place: p, customLabel: '🌳 Natura & Panorama' }));
-    const remNat = morningNatTarget + (afternoonNatTarget - aNat.length);
-    if (remNat > 0) {
-      const mNat = pickFromPool(pools.naturePool, remNat, anchor.lat, anchor.lng, 'morning');
+    // In winter or summer peak heat, prefer morning bright/cool daylight for parks & gardens first
+    const favorMorningNature =
+      daylightWindow.season === 'winter' || daylightWindow.season === 'summer';
+    if (favorMorningNature) {
+      const morningNatTarget = needNature === 1 ? 1 : Math.ceil(needNature / 2);
+      const afternoonNatTarget = needNature - morningNatTarget;
+      const mNat = pickFromPool(pools.naturePool, morningNatTarget, anchor.lat, anchor.lng, 'morning');
       mNat.forEach((p) => morningActivities.push({ place: p, customLabel: '🌳 Natura & Panorama' }));
+      const remNat = afternoonNatTarget + (morningNatTarget - mNat.length);
+      if (remNat > 0) {
+        const aNat = pickFromPool(pools.naturePool, remNat, anchor.lat, anchor.lng, 'afternoon');
+        aNat.forEach((p) => afternoonActivities.push({ place: p, customLabel: '🌳 Natura & Panorama' }));
+      }
+    } else {
+      const afternoonNatTarget = needNature === 1 ? 1 : Math.ceil(needNature / 2);
+      const morningNatTarget = needNature - afternoonNatTarget;
+      const aNat = pickFromPool(pools.naturePool, afternoonNatTarget, anchor.lat, anchor.lng, 'afternoon');
+      aNat.forEach((p) => afternoonActivities.push({ place: p, customLabel: '🌳 Natura & Panorama' }));
+      const remNat = morningNatTarget + (afternoonNatTarget - aNat.length);
+      if (remNat > 0) {
+        const mNat = pickFromPool(pools.naturePool, remNat, anchor.lat, anchor.lng, 'morning');
+        mNat.forEach((p) => morningActivities.push({ place: p, customLabel: '🌳 Natura & Panorama' }));
+      }
     }
   }
 
@@ -422,23 +537,31 @@ export function buildSingleDayItinerary(params: {
         )
       : null;
 
-  // 3. Optimize Morning Block geographically
+  // 3. Optimize Morning Block geographically (with neighborhood cohesion)
   const morningStartRef = breakfastCafe
-    ? { lat: breakfastCafe.lat, lng: breakfastCafe.lng }
+    ? {
+        lat: breakfastCafe.lat,
+        lng: breakfastCafe.lng,
+        neighborhoodKey: extractNeighborhoodKey(breakfastCafe),
+      }
     : startAnchorLoc
-    ? { lat: startAnchorLoc.lat, lng: startAnchorLoc.lng }
-    : { lat: anchor.lat, lng: anchor.lng };
+    ? { lat: startAnchorLoc.lat, lng: startAnchorLoc.lng, neighborhoodKey: activeNeighborhoodKey }
+    : { lat: anchor.lat, lng: anchor.lng, neighborhoodKey: activeNeighborhoodKey };
   const morningEndRef =
     activeMiddayBreak?.location && breakTargetMins !== null && breakTargetMins <= 870
       ? { lat: activeMiddayBreak.location.lat, lng: activeMiddayBreak.location.lng }
       : undefined;
-  const optimizedMorning = optimizeBlockRoute(morningActivities, morningStartRef, morningEndRef);
+  const optimizedMorning = optimizeBlockRoute(morningActivities, morningStartRef, morningEndRef, {
+    preferNeighborhoodCohesion: isWalkingOnly,
+  });
 
   // 4. Pick Lunch Restaurant
   const lunchAnchor =
     optimizedMorning.length > 0
       ? optimizedMorning[optimizedMorning.length - 1].place
       : breakfastCafe || startAnchorLoc || anchor;
+  const lunchAnchorHood =
+    'address' in lunchAnchor ? extractNeighborhoodKey(lunchAnchor as SavedPlace) : activeNeighborhoodKey;
 
   let lunchPlace: SavedPlace | null = mustSeeLunch;
   let dinnerPlace: SavedPlace | null = mustSeeDinner;
@@ -457,7 +580,9 @@ export function buildSingleDayItinerary(params: {
       lunchAnchor.lat,
       lunchAnchor.lng,
       'lunch',
-      0.85
+      0.85,
+      lunchAnchorHood,
+      true
     );
     if (picked[0]) {
       lunchPlace = picked[0];
@@ -468,13 +593,23 @@ export function buildSingleDayItinerary(params: {
   // 5. Optimize Afternoon Block
   const afternoonStartRef =
     activeMiddayBreak?.location && breakTargetMins !== null && breakTargetMins <= 930
-      ? { lat: activeMiddayBreak.location.lat, lng: activeMiddayBreak.location.lng }
+      ? {
+          lat: activeMiddayBreak.location.lat,
+          lng: activeMiddayBreak.location.lng,
+          neighborhoodKey: lunchAnchorHood,
+        }
       : lunchPlace
-      ? { lat: lunchPlace.lat, lng: lunchPlace.lng }
-      : { lat: lunchAnchor.lat, lng: lunchAnchor.lng };
+      ? {
+          lat: lunchPlace.lat,
+          lng: lunchPlace.lng,
+          neighborhoodKey: extractNeighborhoodKey(lunchPlace),
+        }
+      : { lat: lunchAnchor.lat, lng: lunchAnchor.lng, neighborhoodKey: lunchAnchorHood };
   const afternoonEndRef = endAnchorLoc ? { lat: endAnchorLoc.lat, lng: endAnchorLoc.lng } : undefined;
-  const geoAfternoon = optimizeBlockRoute(afternoonActivities, afternoonStartRef, afternoonEndRef);
-  const optimizedAfternoon = adjustBlockForClosingTimes(geoAfternoon, weekday);
+  const geoAfternoon = optimizeBlockRoute(afternoonActivities, afternoonStartRef, afternoonEndRef, {
+    preferNeighborhoodCohesion: isWalkingOnly,
+  });
+  const optimizedAfternoon = adjustBlockForClosingTimes(geoAfternoon, weekday, dateIso);
 
   // 6. Pick Aperitivo / Wine Bar
   const lateAfternoonAnchor =
@@ -494,7 +629,9 @@ export function buildSingleDayItinerary(params: {
         lateAfternoonAnchor.lat,
         lateAfternoonAnchor.lng,
         'aperitivo',
-        0.9
+        0.9,
+        undefined,
+        true
       );
       if (pickedApe[0]) aperitivoPlace = pickedApe[0];
       const remBars = remBarsNeeded - (pickedApe[0] ? 1 : 0);
@@ -505,7 +642,9 @@ export function buildSingleDayItinerary(params: {
           (aperitivoPlace || lateAfternoonAnchor).lat,
           (aperitivoPlace || lateAfternoonAnchor).lng,
           'evening',
-          0.9
+          0.9,
+          undefined,
+          true
         );
         eveningBars.push(...pickedEv);
       }
@@ -516,7 +655,9 @@ export function buildSingleDayItinerary(params: {
         lateAfternoonAnchor.lat,
         lateAfternoonAnchor.lng,
         'evening',
-        0.9
+        0.9,
+        undefined,
+        true
       );
       eveningBars.push(...pickedEv);
     }
@@ -537,7 +678,9 @@ export function buildSingleDayItinerary(params: {
       dinnerSearchLat,
       dinnerSearchLng,
       'dinner',
-      0.9
+      0.9,
+      undefined,
+      true
     );
     if (picked[0]) {
       dinnerPlace = picked[0];
@@ -551,7 +694,10 @@ export function buildSingleDayItinerary(params: {
       remainingRestaurants,
       lateAfternoonAnchor.lat,
       lateAfternoonAnchor.lng,
-      'afternoon'
+      'afternoon',
+      1,
+      undefined,
+      true
     );
     extraDiningPlaces.push(...extras);
   }
@@ -559,18 +705,22 @@ export function buildSingleDayItinerary(params: {
   // 8. Assemble chronological sequence
   const estimateItemDwell = (item: PlannedItem): number => {
     if (item.fixedBooking) return item.fixedBooking.durationMinutes;
+    const lockedDur = lockedStopDurations?.[item.place.id];
+    if (!item.anchorKind && typeof lockedDur === 'number' && Number.isFinite(lockedDur)) {
+      return snapDurationMinutes(lockedDur);
+    }
     if (typeof item.customDurationMinutes === 'number') return item.customDurationMinutes;
     if (item.explicitSlot === 'breakfast') {
-      return eff.groupPace === 'relaxed' ? 50 : eff.groupPace === 'packed' ? 30 : 40;
+      return eff.groupPace === 'relaxed' ? 45 : eff.groupPace === 'packed' ? 30 : 45;
     }
     if (item.explicitSlot === 'lunch') {
       return eff.groupPace === 'relaxed' ? 90 : eff.groupPace === 'packed' ? 60 : 75;
     }
     if (item.explicitSlot === 'aperitivo') {
-      return eff.groupPace === 'relaxed' ? 70 : eff.groupPace === 'packed' ? 45 : 55;
+      return eff.groupPace === 'relaxed' ? 75 : eff.groupPace === 'packed' ? 45 : 60;
     }
     if (item.explicitSlot === 'dinner') {
-      return eff.groupPace === 'relaxed' ? 110 : eff.groupPace === 'packed' ? 75 : 90;
+      return eff.groupPace === 'relaxed' ? 105 : eff.groupPace === 'packed' ? 75 : 90;
     }
     return getCategoryDwellTimeMinutes(item.place, eff.groupPace).durationMinutes;
   };
@@ -634,7 +784,10 @@ export function buildSingleDayItinerary(params: {
         Math.min(3, totalRequested),
         anchor.lat,
         anchor.lng,
-        'morning'
+        'morning',
+        1,
+        undefined,
+        true
       );
       const optFallback = optimizeBlockRoute(
         fallback.map((p) => ({ place: p })),
@@ -824,8 +977,11 @@ export function buildSingleDayItinerary(params: {
         );
 
         const routedSights = adjustBlockForClosingTimes(
-          optimizeBlockRoute(regularSights, w.startCoord, w.endCoord),
-          weekday
+          optimizeBlockRoute(regularSights, w.startCoord, w.endCoord, {
+            preferNeighborhoodCohesion: isWalkingOnly,
+          }),
+          weekday,
+          dateIso
         );
 
         // Keep natural chronological order inside each window
@@ -983,8 +1139,11 @@ export function buildSingleDayItinerary(params: {
       ? { lat: endAnchorLoc.lat, lng: endAnchorLoc.lng }
       : undefined;
     const orderedPostSights = adjustBlockForClosingTimes(
-      optimizeBlockRoute(postSights, postStartRef, postEndRef),
-      weekday
+      optimizeBlockRoute(postSights, postStartRef, postEndRef, {
+        preferNeighborhoodCohesion: isWalkingOnly,
+      }),
+      weekday,
+      dateIso
     );
 
     plannedSequence.push(...preBreakfast, ...orderedPreSights, ...preLunch);
@@ -1021,6 +1180,7 @@ export function buildSingleDayItinerary(params: {
     usageCount,
     todayChosenIds,
     mustSeeIdSet,
+    lockedStopDurations,
   });
 
   const { stops, totalDist, totalTransitMins, finalMins } = sim;

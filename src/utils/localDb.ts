@@ -336,6 +336,7 @@ export const DB_KEYS = {
   SAVED_DAYS: 'saved_days_library_v1',
   SAVED_GROUPS: 'saved_groups_library_v1',
   BOOKING_CACHE: 'booking_verification_cache_v2',
+  TABLE_VISIBLE_COLUMNS: 'itinerary_table_visible_columns_v1',
 } as const;
 
 export function buildWorkspaceBackup(

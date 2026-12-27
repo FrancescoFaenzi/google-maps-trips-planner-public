@@ -18,6 +18,7 @@ import {
   Lock,
   MapPin,
   Pencil,
+  Plus,
   RefreshCw,
   Star,
   Sunrise,
@@ -45,7 +46,7 @@ import {
   resolveEffectiveBookingInfo,
   resolvePlacePrimaryLink,
 } from '../../utils/bookingVerification';
-import { getFixedStopEndTime } from '../../utils/fixedStops';
+import { getFixedStopEndTime, isDayDateLocked } from '../../utils/fixedStops';
 import { getOpeningStatusBadge, getStopCategoryBadge } from './StopBadges';
 import { ItineraryLegConnector } from './ItineraryLegConnector';
 import {
@@ -66,6 +67,9 @@ interface StopTimelineCardProps {
   canMoveDown: boolean;
   isMovable: boolean;
   canMoveAcrossDays: boolean;
+  isDayLocked: boolean;
+  isDurationLocked: boolean;
+  lockedDayDates?: string[];
   isDraggingThisCard: boolean;
   isHighlighted?: boolean;
   dropIndicator: 'before' | 'after' | null;
@@ -102,6 +106,8 @@ interface StopTimelineCardProps {
   onRestoreReplacedStop: (dayNumber: number, stopIndex: number) => void;
   onRemoveHypothesisStop: (dayNumber: number, stopIndex: number) => void;
   onAdjustDuration: (dayNumber: number, stopIndex: number, deltaMinutes: number) => void;
+  onToggleLockDuration?: (placeId: string, durationMinutes: number) => void;
+  onInsertStopBefore?: () => void;
   onQuickLockStop?: (dayDateIso: string, stop: ItineraryStop, displayedStartTime?: string) => void;
   onOpenFixedStopModal?: (
     place: SavedPlace,
@@ -130,6 +136,9 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
   canMoveDown,
   isMovable,
   canMoveAcrossDays,
+  isDayLocked,
+  isDurationLocked,
+  lockedDayDates = [],
   isDraggingThisCard,
   isHighlighted = false,
   dropIndicator,
@@ -160,6 +169,8 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
   onRestoreReplacedStop,
   onRemoveHypothesisStop,
   onAdjustDuration,
+  onToggleLockDuration,
+  onInsertStopBefore,
   onQuickLockStop,
   onOpenFixedStopModal,
   onUnlockFixedStop,
@@ -271,8 +282,9 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
             )}
             <button
               type="button"
+              disabled={isDayLocked}
               onClick={() => onRestoreStop(activeDay.dayNumber, stop.stopIndex)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-900 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-900 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               title={
                 reason === 'moved_to_day'
                   ? tx(
@@ -360,7 +372,7 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
   return (
     <div className="relative">
       {/* Sequential Single-Line Transit Segment Connector (walk + metro/bus + walk, taxi, car, train, flight) */}
-      {stop.transitFromPrevious && (
+      {stop.transitFromPrevious ? (
         <ItineraryLegConnector
           activeDay={activeDay}
           stop={stop}
@@ -368,8 +380,29 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
           liveEntry={liveEntry}
           displayArrival={displayArrival}
           isLoadingTransit={isLoadingTransit}
+          isDayLocked={isDayLocked}
+          onInsertStopHere={onInsertStopBefore}
           onRetryTransitLeg={onRetryTransitLeg}
         />
+      ) : (
+        onInsertStopBefore &&
+        !isDayLocked &&
+        stop.anchorKind !== 'morning_start' && (
+          <div className="print:hidden flex items-center justify-center pb-2.5">
+            <button
+              type="button"
+              onClick={onInsertStopBefore}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-600 hover:text-blue-700 bg-white hover:bg-blue-50 border border-dashed border-slate-300 hover:border-blue-400 transition-colors cursor-pointer"
+              title={tx(
+                'Inserisci una nuova tappa prima di questa',
+                'Insert a new stop before this stop'
+              )}
+            >
+              <Plus className="w-3 h-3 shrink-0" />
+              <span>{tx('Inserisci tappa prima', 'Insert stop before')}</span>
+            </button>
+          </div>
+        )
       )}
 
       {dropIndicator === 'before' && (
@@ -443,16 +476,18 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                   </span>
                   <button
                     type="button"
+                    disabled={isDayLocked || stop.durationMinutes <= 15}
                     onClick={() => onAdjustDuration(activeDay.dayNumber, stop.stopIndex, -15)}
-                    className="text-slate-400 hover:text-slate-800 px-1 font-bold cursor-pointer"
+                    className="text-slate-400 hover:text-slate-800 px-1 font-bold cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                     title={tx('Riduci pausa di 15m', 'Shorten break by 15m')}
                   >
                     -
                   </button>
                   <button
                     type="button"
+                    disabled={isDayLocked}
                     onClick={() => onAdjustDuration(activeDay.dayNumber, stop.stopIndex, 15)}
-                    className="text-slate-400 hover:text-slate-800 px-1 font-bold cursor-pointer"
+                    className="text-slate-400 hover:text-slate-800 px-1 font-bold cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                     title={tx('Aumenta pausa di 15m', 'Extend break by 15m')}
                   >
                     +
@@ -462,7 +497,7 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
-                    disabled={!canMoveUp}
+                    disabled={isDayLocked || !canMoveUp}
                     onClick={() => onMoveStop(activeDay.dayNumber, stop.stopIndex, 'up')}
                     className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100 hover:border-slate-300 disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
                     title={tx('Anticipa sosta', 'Move break earlier')}
@@ -471,7 +506,7 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={!canMoveDown}
+                    disabled={isDayLocked || !canMoveDown}
                     onClick={() => onMoveStop(activeDay.dayNumber, stop.stopIndex, 'down')}
                     className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100 hover:border-slate-300 disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
                     title={tx('Posticipa sosta', 'Move break later')}
@@ -482,8 +517,9 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
 
                 <button
                   type="button"
+                  disabled={isDayLocked}
                   onClick={() => onCancelMiddayBreakInDay(activeDay.dayNumber, stop.stopIndex)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-rose-700 bg-white hover:bg-rose-50 border border-rose-200 rounded-lg cursor-pointer transition-colors"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-rose-700 bg-white hover:bg-rose-50 border border-rose-200 rounded-lg cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                   title={tx(
                     'Annulla la sosta intermedia solo per questo giorno (ripristinabile in qualsiasi momento)',
                     'Cancel the midday break for this day only (can be restored anytime)'
@@ -497,8 +533,9 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
 
             <button
               type="button"
+              disabled={isDayLocked}
               onClick={() => onOpenDayAnchorPicker(anchorMeta.slot)}
-              className="px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer transition-colors"
+              className="px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
               {tx(`Cambia per G${activeDay.dayNumber}`, `Change for D${activeDay.dayNumber}`)}
             </button>
@@ -532,28 +569,28 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
           onDragLeave={isMovable ? (e) => onDragLeaveStop(e, stopIdx) : undefined}
           onDrop={isMovable ? (e) => onDropOnStop(e, stopIdx) : undefined}
           onDragEnd={isMovable ? onDragEndStop : undefined}
-          className={`border rounded-xl p-4 shadow-2xs hover:shadow-sm transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+          className={`border rounded-2xl p-4 sm:p-5 shadow-xs hover:shadow-md transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
             stop.isHypothesis
-              ? `border-dashed border-amber-300 bg-amber-50/35 ${
+              ? `border-dashed border-amber-400 bg-amber-50/50 ${
                   stop.overlapsWithStopTitle ? 'ml-4 sm:ml-8 mt-2' : ''
                 }`
               : isFixedStop
-              ? 'border-indigo-300 bg-indigo-50/20'
+              ? 'border-indigo-400/90 bg-white'
               : stop.openingStatus === 'closed'
-              ? 'border-rose-300 bg-rose-50/20'
+              ? 'border-rose-400/90 bg-white'
               : isStopMustSee
-              ? 'bg-emerald-50/25 border-emerald-300'
-              : 'bg-white border-slate-200/90'
+              ? 'border-emerald-400/90 bg-white'
+              : 'bg-white border-slate-300/95'
           } ${isDraggingThisCard ? 'opacity-45 ring-2 ring-blue-300' : ''} ${
             isHighlighted
               ? 'ring-2 ring-blue-500 ring-offset-2 shadow-md border-blue-400'
               : ''
           }`}
         >
-          <div className="flex items-start gap-2.5">
+          <div className="flex items-start gap-3">
             {isMovable && (
               <div
-                className="pt-2 text-slate-300 hover:text-slate-600 cursor-grab active:cursor-grabbing shrink-0 transition-colors"
+                className="pt-2.5 text-slate-300 hover:text-slate-600 cursor-grab active:cursor-grabbing shrink-0 transition-colors"
                 title={
                   canMoveAcrossDays
                     ? tx(
@@ -567,7 +604,7 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
               </div>
             )}
             <div
-              className={`w-8 h-8 rounded-full text-white font-bold flex items-center justify-center text-xs shrink-0 mt-0.5 shadow-2xs ${
+              className={`w-9 h-9 rounded-full text-white font-extrabold flex items-center justify-center text-sm shrink-0 mt-0.5 shadow-sm tabular-nums ${
                 isStopMustSee
                   ? 'ring-[2.5px] ring-emerald-500 ring-offset-2 ring-offset-white'
                   : ''
@@ -612,8 +649,9 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                   </span>
                   <button
                     type="button"
+                    disabled={isDayLocked}
                     onClick={() => onRemoveHypothesisStop(activeDay.dayNumber, stop.stopIndex)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold text-amber-950 bg-white hover:bg-amber-100 border border-amber-300 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold text-amber-950 bg-white hover:bg-amber-100 border border-amber-300 rounded-md transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
                   >
                     <Undo2 className="w-3 h-3 text-amber-700" />
                     <span>{tx('Rimuovi ipotesi', 'Remove option')}</span>
@@ -658,13 +696,18 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
               )}
 
               {/* Time, Category & Opening Hours Status */}
-              <div className="flex items-center gap-2 text-xs text-slate-500 mb-1 flex-wrap">
-                <span className="font-mono font-bold text-slate-800 tabular-nums">
+              <div className="flex items-center gap-2 text-xs text-slate-500 mb-1.5 flex-wrap">
+                <span className="font-mono text-sm font-extrabold text-slate-950 bg-slate-100 border border-slate-200/90 px-2 py-0.5 rounded-md tabular-nums">
                   {displayArrival} – {displayDeparture}
                 </span>
-                <span>·</span>
                 {getStopCategoryBadge(stop, lang)}
                 {getOpeningStatusBadge(stop, lang)}
+                {!isFixedStop && isDurationLocked && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-900 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                    <Lock className="w-2.5 h-2.5 shrink-0" />
+                    <span>{tx('Durata fissa', 'Fixed duration')}</span>
+                  </span>
+                )}
               </div>
 
               <h4
@@ -689,8 +732,9 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                   </span>
                   <button
                     type="button"
+                    disabled={isDayLocked}
                     onClick={() => onRestoreReplacedStop(activeDay.dayNumber, stop.stopIndex)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
                     title={tx(
                       `Annulla la sostituzione e ripristina «${stop.replacedOriginal.place.title}»`,
                       `Undo replacement and restore "${stop.replacedOriginal.place.title}"`
@@ -770,6 +814,7 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                         {onOpenFixedStopModal && (
                           <button
                             type="button"
+                            disabled={isDayLocked}
                             onClick={() =>
                               onOpenFixedStopModal(masterPlace, {
                                 dateIso: fixedBooking.dateIso,
@@ -777,7 +822,7 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                                 durationMinutes: fixedBooking.durationMinutes,
                               })
                             }
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white hover:bg-indigo-100/70 text-indigo-900 border border-indigo-300 text-[11px] font-semibold cursor-pointer transition-colors"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white hover:bg-indigo-100/70 text-indigo-900 border border-indigo-300 text-[11px] font-semibold cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             <Pencil className="w-3 h-3" />
                             <span>{tx('Modifica', 'Edit')}</span>
@@ -786,8 +831,9 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                         {onUnlockFixedStop && (
                           <button
                             type="button"
+                            disabled={isDayLocked}
                             onClick={() => onUnlockFixedStop(stop.place.id)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-semibold cursor-pointer transition-colors"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-semibold cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             <Unlock className="w-3 h-3" />
                             <span>{tx('Sblocca', 'Unlock')}</span>
@@ -940,6 +986,7 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                           {onOpenFixedStopModal && (
                             <button
                               type="button"
+                              disabled={isDayLocked}
                               onClick={() =>
                                 onOpenFixedStopModal(masterPlace, {
                                   dateIso: activeDay.dateIso,
@@ -947,7 +994,7 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                                   durationMinutes: stop.durationMinutes,
                                 })
                               }
-                              className="inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50 hover:border-indigo-300 transition-colors cursor-pointer whitespace-nowrap"
+                              className="inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50 hover:border-indigo-300 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
                               title={tx(
                                 'Segna come Già prenotata e blocca giorno, ora e durata con eventuale nota/codice',
                                 'Mark as Already booked and lock date, time, and duration with an optional note/code'
@@ -991,6 +1038,7 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                   {onOpenFixedStopModal && (
                     <button
                       type="button"
+                      disabled={isDayLocked}
                       onClick={() =>
                         onOpenFixedStopModal(masterPlace, {
                           dateIso: fixedBooking.dateIso,
@@ -998,7 +1046,7 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                           durationMinutes: fixedBooking.durationMinutes,
                         })
                       }
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700 transition-colors cursor-pointer whitespace-nowrap shadow-2xs"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shadow-2xs"
                       title={tx(
                         'Modifica giorno, ora, durata o nota della tappa fissata',
                         'Edit locked day, time, duration, or note'
@@ -1011,8 +1059,9 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                   {onUnlockFixedStop && (
                     <button
                       type="button"
+                      disabled={isDayLocked}
                       onClick={() => onUnlockFixedStop(stop.place.id)}
-                      className="p-1.5 rounded-lg border border-indigo-200 bg-white text-indigo-700 hover:text-rose-700 hover:border-rose-200 hover:bg-rose-50 transition-colors cursor-pointer"
+                      className="p-1.5 rounded-lg border border-indigo-200 bg-white text-indigo-700 hover:text-rose-700 hover:border-rose-200 hover:bg-rose-50 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       title={tx('Sblocca tappa (rimuovi orario fisso)', 'Unlock stop (remove fixed time)')}
                     >
                       <Unlock className="w-3.5 h-3.5" />
@@ -1023,6 +1072,7 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                 (onOpenFixedStopModal || onQuickLockStop) && (
                   <button
                     type="button"
+                    disabled={isDayLocked}
                     onClick={() => {
                       if (onOpenFixedStopModal) {
                         onOpenFixedStopModal(masterPlace, {
@@ -1034,7 +1084,7 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                         onQuickLockStop(activeDay.dateIso, stop, displayArrival);
                       }
                     }}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border bg-white text-slate-700 border-slate-200 hover:border-indigo-300 hover:text-indigo-700 hover:bg-indigo-50/70 transition-colors cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border bg-white text-slate-700 border-slate-200 hover:border-indigo-300 hover:text-indigo-700 hover:bg-indigo-50/70 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
                     title={tx(
                       `Fissa giorno, ora specifica (${displayArrival}) e durata per questa tappa`,
                       `Lock day, specific time (${displayArrival}), and duration for this stop`
@@ -1050,12 +1100,13 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                 <div className="relative">
                   <button
                     type="button"
+                    disabled={isDayLocked}
                     onClick={() => {
                       setOpenRemoveMenuIdx(null);
                       setOpenMoveDayMenuIdx((prev) => (prev === stopIdx ? null : stopIdx));
                     }}
                     aria-expanded={openMoveDayMenuIdx === stopIdx}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap ${
                       openMoveDayMenuIdx === stopIdx
                         ? 'bg-blue-50 text-blue-700 border-blue-300'
                         : 'bg-white text-slate-700 border-slate-200 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-300'
@@ -1069,7 +1120,7 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                     <span>{tx('Giorno', 'Day')}</span>
                   </button>
 
-                  {openMoveDayMenuIdx === stopIdx && (
+                  {openMoveDayMenuIdx === stopIdx && !isDayLocked && (
                     <div className="absolute right-0 mt-1.5 w-64 bg-white border border-slate-200 rounded-xl shadow-lg p-1.5 z-30">
                       <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-slate-100 mb-1">
                         <span className="text-[11px] font-bold text-slate-700">
@@ -1088,42 +1139,52 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                       <div className="max-h-56 overflow-y-auto space-y-0.5">
                         {itineraries
                           .filter((d) => d.dayNumber !== activeDay.dayNumber)
-                          .map((targetDay) => (
-                            <button
-                              key={`move-day-${targetDay.dayNumber}`}
-                              type="button"
-                              onClick={() => {
-                                setOpenMoveDayMenuIdx(null);
-                                onMoveStopToDay(
-                                  activeDay.dayNumber,
-                                  stop.stopIndex,
-                                  targetDay.dayNumber
-                                );
-                              }}
-                              className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-blue-50 transition-colors cursor-pointer flex items-center justify-between gap-2 text-xs"
-                            >
-                              <span className="flex items-center gap-2 min-w-0">
-                                <span
-                                  className="w-2.5 h-2.5 rounded-full shrink-0"
-                                  style={{ backgroundColor: targetDay.color }}
-                                />
-                                <span className="font-bold text-slate-900">
-                                  {tx('G', 'D')}
-                                  {targetDay.dayNumber}
+                          .map((targetDay) => {
+                            const targetLocked = isDayDateLocked(lockedDayDates, targetDay.dateIso);
+                            return (
+                              <button
+                                key={`move-day-${targetDay.dayNumber}`}
+                                type="button"
+                                disabled={targetLocked}
+                                onClick={() => {
+                                  setOpenMoveDayMenuIdx(null);
+                                  onMoveStopToDay(
+                                    activeDay.dayNumber,
+                                    stop.stopIndex,
+                                    targetDay.dayNumber
+                                  );
+                                }}
+                                className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-blue-50 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer flex items-center justify-between gap-2 text-xs"
+                                title={
+                                  targetLocked
+                                    ? tx('Giornata bloccata', 'Locked day')
+                                    : undefined
+                                }
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                                    style={{ backgroundColor: targetDay.color }}
+                                  />
+                                  <span className="font-bold text-slate-900">
+                                    {tx('G', 'D')}
+                                    {targetDay.dayNumber}
+                                  </span>
+                                  <span className="text-slate-600 truncate">
+                                    {formatLocalizedDayLabel(
+                                      targetDay.dateIso,
+                                      lang,
+                                      targetDay.date
+                                    )}
+                                  </span>
                                 </span>
-                                <span className="text-slate-600 truncate">
-                                  {formatLocalizedDayLabel(
-                                    targetDay.dateIso,
-                                    lang,
-                                    targetDay.date
-                                  )}
+                                <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
+                                  {targetLocked && <Lock className="w-3 h-3 text-slate-500" />}
+                                  <span>{countSightseeingStops(targetDay.stops)}</span>
                                 </span>
-                              </span>
-                              <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
-                                {countSightseeingStops(targetDay.stops)}
-                              </span>
-                            </button>
-                          ))}
+                              </button>
+                            );
+                          })}
                       </div>
 
                       <div className="border-t border-slate-100 mt-1 pt-1">
@@ -1144,36 +1205,88 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                 </div>
               )}
 
+              {/* Duration Control (15m minimum & step + per-stop duration lock toggle) */}
               <div
-                className="flex items-center gap-1 text-xs text-slate-600 bg-white border border-slate-200 px-2 py-1 rounded-lg"
-                title={tx('Durata della visita', 'Visit duration')}
+                className={`flex items-center gap-1 text-xs border px-2 py-1 rounded-lg ${
+                  isDurationLocked && !isFixedStop
+                    ? 'bg-amber-50/90 border-amber-300 text-amber-950'
+                    : 'bg-white border-slate-200 text-slate-600'
+                }`}
+                title={
+                  isDurationLocked && !isFixedStop
+                    ? tx(
+                        'Durata bloccata (min 15m, step 15m). Sblocca per modificarla.',
+                        'Duration locked (min 15m, 15m step). Unlock to edit.'
+                      )
+                    : tx('Durata della visita (min 15m, step 15m)', 'Visit duration (min 15m, 15m step)')
+                }
               >
                 <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                 <button
                   type="button"
+                  disabled={
+                    isDayLocked ||
+                    (!isFixedStop && isDurationLocked) ||
+                    stop.durationMinutes <= 15
+                  }
                   onClick={() => onAdjustDuration(activeDay.dayNumber, stop.stopIndex, -15)}
-                  className="text-slate-400 hover:text-slate-900 px-1 font-bold cursor-pointer"
+                  className="text-slate-500 hover:text-slate-900 px-1 font-bold cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                   title={tx('Riduci di 15m', 'Decrease by 15m')}
                 >
                   -
                 </button>
-                <span className="font-mono font-semibold text-slate-800 tabular-nums">
+                <span className="font-mono font-bold text-slate-900 tabular-nums">
                   {stop.durationMinutes}m
                 </span>
                 <button
                   type="button"
+                  disabled={
+                    isDayLocked ||
+                    (!isFixedStop && isDurationLocked) ||
+                    stop.durationMinutes >= 300
+                  }
                   onClick={() => onAdjustDuration(activeDay.dayNumber, stop.stopIndex, 15)}
-                  className="text-slate-400 hover:text-slate-900 px-1 font-bold cursor-pointer"
+                  className="text-slate-500 hover:text-slate-900 px-1 font-bold cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                   title={tx('Aumenta di 15m', 'Increase by 15m')}
                 >
                   +
                 </button>
+                {!isFixedStop && onToggleLockDuration && (
+                  <button
+                    type="button"
+                    disabled={isDayLocked}
+                    onClick={() => onToggleLockDuration(stop.placeId, stop.durationMinutes)}
+                    aria-pressed={isDurationLocked}
+                    className={`ml-0.5 p-0.5 rounded transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                      isDurationLocked
+                        ? 'text-amber-700 hover:text-amber-900 bg-amber-100/80'
+                        : 'text-slate-400 hover:text-slate-800 hover:bg-slate-100'
+                    }`}
+                    title={
+                      isDurationLocked
+                        ? tx(
+                            'Durata bloccata: resta invariata nelle ottimizzazioni (giorno/orario possono cambiare). Clicca per sbloccare.',
+                            'Duration locked: stays fixed across optimizations (day/time may move). Click to unlock.'
+                          )
+                        : tx(
+                            'Blocca durata di questa tappa (l’ottimizzatore manterrà esattamente questa durata)',
+                            'Lock this stop duration (optimizer will keep this exact duration)'
+                          )
+                    }
+                  >
+                    {isDurationLocked ? (
+                      <Lock className="w-3 h-3" />
+                    ) : (
+                      <Unlock className="w-3 h-3" />
+                    )}
+                  </button>
+                )}
               </div>
 
               <div className="flex items-center gap-0.5">
                 <button
                   type="button"
-                  disabled={!canMoveUp}
+                  disabled={isDayLocked || !canMoveUp}
                   onClick={() => onMoveStop(activeDay.dayNumber, stop.stopIndex, 'up')}
                   className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100 hover:border-slate-300 disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
                   title={tx('Sposta su (anticipa tappa)', 'Move up (earlier)')}
@@ -1182,7 +1295,7 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={!canMoveDown}
+                  disabled={isDayLocked || !canMoveDown}
                   onClick={() => onMoveStop(activeDay.dayNumber, stop.stopIndex, 'down')}
                   className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100 hover:border-slate-300 disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
                   title={tx('Sposta giù (posticipa tappa)', 'Move down (later)')}
@@ -1233,7 +1346,7 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
 
               <button
                 type="button"
-                disabled={isFixedStop}
+                disabled={isDayLocked || isFixedStop}
                 onClick={() => {
                   setOpenRemoveMenuIdx(null);
                   setOpenMoveDayMenuIdx(null);
@@ -1241,7 +1354,9 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                 }}
                 className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white hover:bg-blue-50 hover:text-blue-700 border border-slate-200 hover:border-blue-300 disabled:opacity-35 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                 title={
-                  isFixedStop
+                  isDayLocked
+                    ? tx('Giornata bloccata: sbloccala prima per sostituire tappe', 'Day is locked: unlock it first to swap stops')
+                    : isFixedStop
                     ? tx(
                         'Tappa fissata: sbloccala prima per sostituirla',
                         'Locked stop: unlock it first to swap it'
@@ -1259,7 +1374,7 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
               <div className="relative">
                 <button
                   type="button"
-                  disabled={isFixedStop}
+                  disabled={isDayLocked || isFixedStop}
                   onClick={() => {
                     setOpenMoveDayMenuIdx(null);
                     setOpenRemoveMenuIdx((prev) => (prev === stopIdx ? null : stopIdx));
@@ -1271,7 +1386,9 @@ export const StopTimelineCard: React.FC<StopTimelineCardProps> = ({
                       : 'bg-white text-slate-500 border-slate-200 hover:text-rose-600 hover:bg-rose-50/70 hover:border-rose-200'
                   }`}
                   title={
-                    isFixedStop
+                    isDayLocked
+                      ? tx('Giornata bloccata: sbloccala prima per rimuovere tappe', 'Day is locked: unlock it first to remove stops')
+                      : isFixedStop
                       ? tx(
                           'Tappa fissata: sbloccala prima per rimuoverla',
                           'Locked stop: unlock it first to remove it'

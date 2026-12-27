@@ -18,6 +18,8 @@ import {
   getFixedStopStartMinutes,
   getFixedStopsForDate,
   inferFixedMealSlot,
+  isDayDateLocked,
+  snapDurationMinutes,
 } from '../fixedStops';
 import { formatMinutesClock, parseHHMMToMinutes } from '../timeUtils';
 import { normalizeTimeWindow } from '../timeWindow';
@@ -177,7 +179,11 @@ export function findFirstClosedStopInSequence(
     }
 
     const arrivalMins = currentMins;
-    const dur = Math.max(15, stop.durationMinutes || 60);
+    const lockedDur = config.lockedStopDurations?.[stop.placeId];
+    const dur =
+      typeof lockedDur === 'number' && Number.isFinite(lockedDur)
+        ? snapDurationMinutes(lockedDur)
+        : Math.max(15, stop.durationMinutes || 60);
     const evalRes = evaluatePlaceOpening(stop.place, weekday, arrivalMins, dur);
     if (evalRes.status === 'closed') {
       return {
@@ -294,6 +300,10 @@ export function findBestAlternativeDayForStop(
   for (let idx = 0; idx < itineraries.length; idx++) {
     if (idx === sourceDayIndex) continue;
     const day = itineraries[idx];
+
+    if (isDayDateLocked(config.lockedDayDates, day.dateIso)) {
+      continue;
+    }
 
     if (day.stops.some((s) => !s.removedState && s.placeId === place.id)) {
       continue;
@@ -517,14 +527,20 @@ export function recalculateDayTimes(day: DayItinerary, config: TripConfig): DayI
       firstActiveArrivalTime = arrivalTime;
     }
 
-    currentMins = arrivalMins + stop.durationMinutes;
+    const lockedDur = config.lockedStopDurations?.[stop.placeId];
+    const effectiveDur =
+      typeof lockedDur === 'number' && Number.isFinite(lockedDur)
+        ? snapDurationMinutes(lockedDur)
+        : Math.max(15, stop.durationMinutes || 60);
+
+    currentMins = arrivalMins + effectiveDur;
     const departureTime = formatMinutesClock(currentMins);
 
     const openEval = evaluatePlaceOpening(
       stop.place,
       weekday,
       arrivalMins,
-      stop.durationMinutes
+      effectiveDur
     );
 
     const nextStop: ItineraryStop = {
@@ -532,6 +548,7 @@ export function recalculateDayTimes(day: DayItinerary, config: TripConfig): DayI
       stopIndex: idx + 1,
       arrivalTime,
       departureTime,
+      durationMinutes: effectiveDur,
       transitFromPrevious: transitInfo,
       openingStatus: openEval.status,
       openingSummary: openEval.summary,

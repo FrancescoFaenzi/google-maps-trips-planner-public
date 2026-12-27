@@ -50,12 +50,18 @@ import {
   TripPlannerView,
 } from './components/TripPlannerView';
 import { SavedPlacesView } from './components/SavedPlacesView';
+import { ItineraryTableView } from './components/ItineraryTableView';
 import { GroupRosterView } from './components/GroupRosterView';
 import { SavedItinerariesModal } from './components/SavedItinerariesModal';
 import { SaveSnapshotModal } from './components/SaveSnapshotModal';
 import { FixedStopModal, FixedStopTripDayOption } from './components/FixedStopModal';
 import { TabErrorBoundary } from './components/TabErrorBoundary';
 import { findFixedStopByPlaceId } from './utils/fixedStops';
+import {
+  DEFAULT_VISIBLE_TABLE_COLUMNS,
+  TableColumnId,
+  normalizeVisibleTableColumns,
+} from './utils/itineraryCsvExport';
 import { usePlacesEnrichment } from './hooks/usePlacesEnrichment';
 import { useBookingVerification } from './hooks/useBookingVerification';
 import { useSavedLibrary } from './hooks/useSavedLibrary';
@@ -103,6 +109,9 @@ function AppContent() {
   } | null>(null);
 
   const [savedGroups, setSavedGroups] = useState<SavedGroupSnapshot[]>([]);
+  const [tableVisibleColumns, setTableVisibleColumns] = useState<TableColumnId[]>(
+    DEFAULT_VISIBLE_TABLE_COLUMNS
+  );
   const [savedToast, setSavedToast] = useState<{
     text: string;
     tone: 'success' | 'error';
@@ -374,6 +383,16 @@ function AppContent() {
     void dbSet(DB_KEYS.ITINERARIES, next);
   }, []);
 
+  const handleChangeTableVisibleColumns = useCallback((cols: TableColumnId[]) => {
+    const normalized = normalizeVisibleTableColumns(cols);
+    setTableVisibleColumns(normalized);
+    void dbSet(DB_KEYS.TABLE_VISIBLE_COLUMNS, normalized);
+  }, []);
+
+  const handleResetTableColumns = useCallback(() => {
+    setTableVisibleColumns([...DEFAULT_VISIBLE_TABLE_COLUMNS]);
+  }, []);
+
   const regenerateItineraryForArea = useCallback(
     (
       placesForArea: SavedPlace[],
@@ -386,7 +405,12 @@ function AppContent() {
         ...nextConfig,
         enabledListIds: activeEnabledIds,
       });
-      const plan = optimizeGroupTrip(placesForArea, activeMembers, normalized);
+      const plan = optimizeGroupTrip(
+        placesForArea,
+        activeMembers,
+        normalized,
+        itinerariesRef.current
+      );
       tripConfigRef.current = normalized;
       itinerariesRef.current = plan;
       setTripConfig(normalized);
@@ -695,6 +719,7 @@ function AppContent() {
           loadedSavedDays,
           loadedSavedGroups,
           loadedBookingCache,
+          loadedTableVisibleColumns,
         ] = await Promise.all([
           dbGet<MapListSource[]>(DB_KEYS.LISTS),
           dbGetAllPlaces(),
@@ -706,9 +731,14 @@ function AppContent() {
           dbGet<SavedDaySnapshot[]>(DB_KEYS.SAVED_DAYS),
           dbGet<SavedGroupSnapshot[]>(DB_KEYS.SAVED_GROUPS),
           dbGet<Record<string, BookingVerification>>(DB_KEYS.BOOKING_CACHE),
+          dbGet<TableColumnId[]>(DB_KEYS.TABLE_VISIBLE_COLUMNS),
         ]);
 
         if (!active) return;
+
+        if (loadedTableVisibleColumns) {
+          setTableVisibleColumns(normalizeVisibleTableColumns(loadedTableVisibleColumns));
+        }
 
         const rawEffectiveLists =
           savedLists && savedLists.length > 0 ? savedLists : DEFAULT_SHARED_LISTS;
@@ -821,6 +851,9 @@ function AppContent() {
     handleCompleteAnchorPick,
     handleCancelAnchorPick,
     handleOptimizeSingleDay,
+    handleToggleLockDay,
+    handleToggleLockStopDuration,
+    handleAddOrMovePlaceFromMap,
     handleToggleListEnabled,
     handleChangePlaceRole,
     applyGroupChangeAndReoptimize,
@@ -865,6 +898,7 @@ function AppContent() {
     persistSinglePlace,
     regenerateItineraryForArea,
     showQuickToast,
+    onResetTableColumns: handleResetTableColumns,
   });
 
   const tripDateOptions = useMemo<FixedStopTripDayOption[]>(
@@ -1297,7 +1331,9 @@ function AppContent() {
               onOptimizeForMustSee={handleOptimizeForMustSee}
               onJumpToItineraryStop={handleJumpToItineraryStop}
               fixedStops={tripConfig.fixedStops || []}
+              lockedDayDates={tripConfig.lockedDayDates || []}
               onOpenFixedStopModal={(place) => handleOpenFixedStopModal(place)}
+              onAddOrMovePlaceToDay={handleAddOrMovePlaceFromMap}
               globalBaseLocation={tripConfig.dailyAnchors?.baseLocation || null}
               onSetPlaceAsGlobalBase={(place) => {
                 if (!isPlaceMatchingAnchor(place, tripConfigRef.current.dailyAnchors?.baseLocation)) {
@@ -1368,6 +1404,8 @@ function AppContent() {
               onAddHypothesisToDay={handleAddHypothesisToDay}
               onRemoveHypothesisStop={handleRemoveHypothesisStop}
               onAdjustDuration={handleAdjustDuration}
+              onToggleLockDay={handleToggleLockDay}
+              onToggleLockStopDuration={handleToggleLockStopDuration}
               onQuickLockStop={handleQuickLockStop}
               onOpenFixedStopModal={handleOpenFixedStopModal}
               onUnlockFixedStop={handleRemoveFixedStop}
@@ -1378,6 +1416,19 @@ function AppContent() {
               }}
               onSwitchToMap={() => setActiveTab('map')}
               onSwitchToPlaces={() => setActiveTab('places')}
+            />
+          </TabErrorBoundary>
+        )}
+
+        {activeTab === 'table' && (
+          <TabErrorBoundary tabNameIt="Tabella" tabNameEn="Table" lang={lang}>
+            <ItineraryTableView
+              itineraries={hydratedItineraries}
+              config={tripConfig}
+              members={members}
+              visibleColumns={tableVisibleColumns}
+              onChangeVisibleColumns={handleChangeTableVisibleColumns}
+              onJumpToItineraryStop={handleJumpToItineraryStop}
             />
           </TabErrorBoundary>
         )}
@@ -1529,6 +1580,12 @@ function AppContent() {
         tripStartDate={tripConfig.startDate}
         tripEndDate={tripConfig.endDate}
         allFixedStops={tripConfig.fixedStops || []}
+        lockedDayDates={tripConfig.lockedDayDates || []}
+        isDurationLocked={Boolean(
+          fixedModalState &&
+            tripConfig.lockedStopDurations?.[fixedModalState.place.id] !== undefined
+        )}
+        onToggleLockDuration={handleToggleLockStopDuration}
         onSave={(booking, optimizeScope) => {
           const ok = handleUpsertFixedStop(booking, { optimizeScope });
           if (ok) setFixedModalState(null);

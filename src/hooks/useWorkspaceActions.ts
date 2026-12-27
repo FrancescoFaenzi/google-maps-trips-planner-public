@@ -14,13 +14,14 @@ import {
   TripConfig,
 } from '../types/trip';
 import { DEFAULT_TRAVEL_GROUP } from '../data/defaultLists';
-import { DB_KEYS, dbSet } from '../utils/localDb';
+import { DB_KEYS, dbDeleteKey, dbSet } from '../utils/localDb';
 import {
   computePolygonBounds,
   computePolygonCenter,
   filterPlacesByArea,
 } from '../utils/spatialClusters';
 import {
+  addOrMovePlaceIntoDayAndOptimize,
   applyFixedStopToItineraries,
   applyGroupPreferencesToConfig,
   calculateDistanceMeters,
@@ -32,7 +33,9 @@ import {
   detectFixedStopOverlap,
   getFixedStopEndTime,
   getFixedStopsForDate,
+  isDayDateLocked,
   removeFixedStop,
+  snapDurationMinutes,
   upsertFixedStop,
 } from '../utils/fixedStops';
 import { recalculateDayTimes } from '../utils/optimizer/manualOperations';
@@ -98,6 +101,7 @@ interface UseWorkspaceActionsParams {
     tone?: 'success' | 'error',
     options?: { showLibraryLink?: boolean }
   ) => void;
+  onResetTableColumns?: () => void;
 }
 
 export function useWorkspaceActions({
@@ -134,6 +138,7 @@ export function useWorkspaceActions({
   persistSinglePlace,
   regenerateItineraryForArea,
   showQuickToast,
+  onResetTableColumns,
 }: UseWorkspaceActionsParams) {
   // Destination handlers
   const handleSelectCustomPlace = (payload: {
@@ -292,6 +297,16 @@ export function useWorkspaceActions({
 
   // Per-day override update -> re-optimizes ONLY that specific day and protects against background wipe
   const handleUpdateDayOverride = (dateIso: string, patch: Partial<DayOverrideConfig>) => {
+    if (isDayDateLocked(tripConfigRef.current.lockedDayDates, dateIso)) {
+      showQuickToast(
+        tx(
+          'Questa giornata è bloccata. Sbloccala prima di modificarne i criteri.',
+          'This day is locked. Unlock it before changing its criteria.'
+        ),
+        'error'
+      );
+      return;
+    }
     const prevOv = tripConfig.dayOverrides?.[dateIso] || {};
     const nextOv: DayOverrideConfig = { ...prevOv, ...patch };
     const nextOverrides = { ...(tripConfig.dayOverrides || {}) };
@@ -331,6 +346,16 @@ export function useWorkspaceActions({
   // Reset a customized day back to inheriting Global criteria -> re-optimizes ONLY that day!
   // Fixed/booked stops on that date are ALWAYS preserved (only global reset clears them).
   const handleResetDayOverride = (dateIso: string) => {
+    if (isDayDateLocked(tripConfigRef.current.lockedDayDates, dateIso)) {
+      showQuickToast(
+        tx(
+          'Questa giornata è bloccata. Sbloccala prima di ripristinare i criteri da Globale.',
+          'This day is locked. Unlock it before resetting criteria to Global.'
+        ),
+        'error'
+      );
+      return;
+    }
     const nextOverrides = { ...(tripConfig.dayOverrides || {}) };
     delete nextOverrides[dateIso];
     const nextConfig: TripConfig = {
@@ -407,6 +432,16 @@ export function useWorkspaceActions({
     }
 
     if (dateIso) {
+      if (isDayDateLocked(tripConfigRef.current.lockedDayDates, dateIso)) {
+        showQuickToast(
+          tx(
+            'Questa giornata è bloccata. Sbloccala prima di modificare i punti di ancoraggio.',
+            'This day is locked. Unlock it before editing daily anchor locations.'
+          ),
+          'error'
+        );
+        return;
+      }
       const prevDayAnchors = tripConfigRef.current.dayOverrides?.[dateIso]?.dailyAnchors;
       const nextDayAnchors = applyAnchorLocationPatch(prevDayAnchors, slot, location);
       handleUpdateDayOverride(dateIso, { dailyAnchors: nextDayAnchors });
@@ -425,10 +460,12 @@ export function useWorkspaceActions({
   };
 
   // Global reset to factory defaults (keeping ONLY destination/bounds/polygon + start/end dates)
-  // Also clears all fixed/booked stops as explicitly warned in the UI.
+  // Also clears all fixed/booked stops, locked days, locked stop durations, and table column prefs.
   const handleResetGlobalDefaults = useCallback(() => {
     const current = tripConfigRef.current;
     const previousFixedCount = (current.fixedStops || []).length;
+    const previousLockedDaysCount = (current.lockedDayDates || []).length;
+    const previousLockedDurCount = Object.keys(current.lockedStopDurations || {}).length;
     const defaults = createInitialTripConfig();
     const allEnabledLists = lists.map((l) => ({ ...l, enabled: true }));
     persistLists(allEnabledLists);
@@ -448,10 +485,15 @@ export function useWorkspaceActions({
       dailyAnchors: undefined,
       excludedPlaceIds: undefined,
       fixedStops: [],
+      lockedDayDates: [],
+      lockedStopDurations: {},
       variationSeed: 0,
       dayOverrides: {},
       enabledListIds: allEnabledIds,
     };
+
+    void dbDeleteKey(DB_KEYS.TABLE_VISIBLE_COLUMNS);
+    onResetTableColumns?.();
 
     const freshArea = filterPlacesByArea(
       allPlacesRef.current,
@@ -461,17 +503,15 @@ export function useWorkspaceActions({
       resetCfg.customPolygon
     );
     regenerateItineraryForArea(freshArea, resetCfg, membersRef.current, allEnabledIds);
+    const hadAnyLocks =
+      previousFixedCount > 0 || previousLockedDaysCount > 0 || previousLockedDurCount > 0;
     showQuickToast(
       langRef.current === 'en'
-        ? previousFixedCount > 0
-          ? `Global and all daily settings reset to defaults, including ${previousFixedCount} booked/fixed ${
-              previousFixedCount === 1 ? 'stop' : 'stops'
-            } (destination and dates kept).`
+        ? hadAnyLocks
+          ? 'Global and daily settings reset to defaults, including locked days, fixed stops, locked durations, and table columns (destination and dates kept).'
           : 'Global and all daily settings reset to defaults (destination and dates kept).'
-        : previousFixedCount > 0
-        ? `Impostazioni globali e giornaliere ripristinate ai predefiniti, incluse ${previousFixedCount} ${
-            previousFixedCount === 1 ? 'tappa prenotata/fissata' : 'tappe prenotate/fissate'
-          } (meta e date mantenute).`
+        : hadAnyLocks
+        ? 'Impostazioni globali e giornaliere ripristinate ai predefiniti, inclusi blocchi giornata, tappe fissate, durate bloccate e colonne tabella (meta e date mantenute).'
         : 'Impostazioni globali e di tutti i giorni ripristinate ai predefiniti (meta e date mantenute).'
     );
   }, [
@@ -479,6 +519,7 @@ export function useWorkspaceActions({
     langRef,
     lists,
     membersRef,
+    onResetTableColumns,
     persistLists,
     regenerateItineraryForArea,
     showQuickToast,
@@ -495,6 +536,39 @@ export function useWorkspaceActions({
       }
     ): boolean => {
       const currentCfg = tripConfigRef.current;
+      if (isDayDateLocked(currentCfg.lockedDayDates, booking.dateIso)) {
+        showQuickToast(
+          tx(
+            'La giornata di destinazione è bloccata. Sbloccala prima di fissare tappe su quella data.',
+            'The target day is locked. Unlock it before locking stops on that date.'
+          ),
+          'error'
+        );
+        return false;
+      }
+      const sourceDayWithPlace = itinerariesRef.current.find(
+        (d) =>
+          d.dateIso !== booking.dateIso &&
+          d.stops.some(
+            (s) =>
+              !s.removedState &&
+              !s.anchorKind &&
+              (s.placeId === booking.placeId || s.place.id === booking.placeId)
+          )
+      );
+      if (
+        sourceDayWithPlace &&
+        isDayDateLocked(currentCfg.lockedDayDates, sourceDayWithPlace.dateIso)
+      ) {
+        showQuickToast(
+          tx(
+            `Il Giorno ${sourceDayWithPlace.dayNumber} è bloccato. Sbloccalo prima di spostare questa tappa.`,
+            `Day ${sourceDayWithPlace.dayNumber} is locked. Unlock it before moving this stop.`
+          ),
+          'error'
+        );
+        return false;
+      }
       const conflict = detectFixedStopOverlap(currentCfg.fixedStops, booking);
       if (conflict) {
         const conflictEnd = getFixedStopEndTime(conflict);
@@ -604,6 +678,16 @@ export function useWorkspaceActions({
     (placeId: string) => {
       const currentCfg = tripConfigRef.current;
       const existing = (currentCfg.fixedStops || []).find((fs) => fs.placeId === placeId);
+      if (existing && isDayDateLocked(currentCfg.lockedDayDates, existing.dateIso)) {
+        showQuickToast(
+          tx(
+            'Questa giornata è bloccata. Sbloccala prima di sbloccare una tappa fissata.',
+            'This day is locked. Unlock the day before unlocking a fixed stop.'
+          ),
+          'error'
+        );
+        return;
+      }
       const nextFixedStops = removeFixedStop(currentCfg.fixedStops, placeId);
       const nextConfig: TripConfig = {
         ...currentCfg,
@@ -679,6 +763,16 @@ export function useWorkspaceActions({
     const targetDay = itineraries[dayIndex];
     if (!targetDay) return;
     const dateIso = targetDay.dateIso;
+    if (isDayDateLocked(tripConfigRef.current.lockedDayDates, dateIso)) {
+      showQuickToast(
+        tx(
+          `Il Giorno ${targetDay.dayNumber} è bloccato. Sbloccalo per poterlo ri-ottimizzare.`,
+          `Day ${targetDay.dayNumber} is locked. Unlock it before re-optimizing.`
+        ),
+        'error'
+      );
+      return;
+    }
     const prevOv = tripConfig.dayOverrides?.[dateIso] || {};
     const currentSeed = prevOv.variationSeed ?? tripConfig.variationSeed ?? 0;
     const nextOv: DayOverrideConfig = {
@@ -710,6 +804,252 @@ export function useWorkspaceActions({
     void dbSet(DB_KEYS.TRIP_CONFIG, nextConfig);
     void dbSet(DB_KEYS.ITINERARIES, updatedPlan);
   };
+
+  // Toggle full-day lock (immune to all optimizations AND manual edits until unlocked)
+  const handleToggleLockDay = useCallback(
+    (dateIso: string) => {
+      const current = tripConfigRef.current;
+      const prevLocked = current.lockedDayDates || [];
+      const wasLocked = prevLocked.includes(dateIso);
+      const nextLocked = wasLocked
+        ? prevLocked.filter((d) => d !== dateIso)
+        : [...prevLocked, dateIso];
+      const nextConfig: TripConfig = {
+        ...current,
+        lockedDayDates: nextLocked,
+      };
+      tripConfigRef.current = nextConfig;
+      setTripConfig(nextConfig);
+      void dbSet(DB_KEYS.TRIP_CONFIG, nextConfig);
+
+      const dayMatch = itinerariesRef.current.find((d) => d.dateIso === dateIso);
+      const dayTag = dayMatch ? `G${dayMatch.dayNumber}` : dateIso;
+      const dayTagEn = dayMatch ? `Day ${dayMatch.dayNumber}` : dateIso;
+      showQuickToast(
+        wasLocked
+          ? tx(
+              `${dayTag} sbloccata: ora puoi modificarla o ri-ottimizzarla.`,
+              `${dayTagEn} unlocked: you can edit or re-optimize it again.`
+            )
+          : tx(
+              `${dayTag} bloccata: protetta da ottimizzazioni e modifiche manuali finché non la sblocchi.`,
+              `${dayTagEn} locked: protected from all optimizations and manual edits until unlocked.`
+            )
+      );
+    },
+    [itinerariesRef, setTripConfig, showQuickToast, tripConfigRef, tx]
+  );
+
+  // Toggle per-stop duration lock (preserves exact 15-min duration while allowing day/time moves)
+  const handleToggleLockStopDuration = useCallback(
+    (placeId: string, currentDurationMinutes: number) => {
+      const current = tripConfigRef.current;
+      const containingDay = itinerariesRef.current.find((d) =>
+        d.stops.some(
+          (s) =>
+            !s.removedState &&
+            !s.anchorKind &&
+            (s.placeId === placeId || s.place.id === placeId)
+        )
+      );
+      if (containingDay && isDayDateLocked(current.lockedDayDates, containingDay.dateIso)) {
+        showQuickToast(
+          tx(
+            `Il Giorno ${containingDay.dayNumber} è bloccato. Sbloccalo prima di modificare la durata.`,
+            `Day ${containingDay.dayNumber} is locked. Unlock it before changing duration locks.`
+          ),
+          'error'
+        );
+        return;
+      }
+
+      const prevMap = { ...(current.lockedStopDurations || {}) };
+      const wasLocked = prevMap[placeId] !== undefined;
+      const snappedMinutes = snapDurationMinutes(currentDurationMinutes, 480);
+
+      if (wasLocked) {
+        delete prevMap[placeId];
+      } else {
+        prevMap[placeId] = snappedMinutes;
+      }
+
+      const nextConfig: TripConfig = {
+        ...current,
+        lockedStopDurations: prevMap,
+      };
+      tripConfigRef.current = nextConfig;
+      setTripConfig(nextConfig);
+      void dbSet(DB_KEYS.TRIP_CONFIG, nextConfig);
+
+      // If locking and the displayed stop wasn't yet snapped to a 15-min multiple, sync it immediately
+      if (!wasLocked && containingDay) {
+        const needsSnap = containingDay.stops.some(
+          (s) =>
+            !s.removedState &&
+            !s.anchorKind &&
+            (s.placeId === placeId || s.place.id === placeId) &&
+            s.durationMinutes !== snappedMinutes
+        );
+        if (needsSnap) {
+          const updatedItins = itinerariesRef.current.map((d) => {
+            if (d.dateIso !== containingDay.dateIso) return d;
+            const nextStops = d.stops.map((s) =>
+              !s.removedState &&
+              !s.anchorKind &&
+              (s.placeId === placeId || s.place.id === placeId)
+                ? { ...s, durationMinutes: snappedMinutes }
+                : s
+            );
+            return recalculateDayTimes({ ...d, stops: nextStops }, nextConfig);
+          });
+          itinerarySnapshotLockedRef.current = true;
+          itinerariesRef.current = updatedItins;
+          setItineraries(updatedItins);
+          void dbSet(DB_KEYS.ITINERARIES, updatedItins);
+        }
+      }
+
+      showQuickToast(
+        wasLocked
+          ? tx(
+              'Durata sbloccata: ora puoi modificarla o lasciarla adattare.',
+              'Duration unlocked: you can edit it or let the optimizer adjust it.'
+            )
+          : tx(
+              `Durata bloccata a ${snappedMinutes} min: resterà fissa anche durante le ottimizzazioni.`,
+              `Duration locked at ${snappedMinutes} min: it will stay fixed across optimizations.`
+            )
+      );
+    },
+    [
+      itinerariesRef,
+      itinerarySnapshotLockedRef,
+      setItineraries,
+      setTripConfig,
+      showQuickToast,
+      tripConfigRef,
+      tx,
+    ]
+  );
+
+  // Quick-add or move-with-optimization from the Map InfoWindow
+  const handleAddOrMovePlaceFromMap = useCallback(
+    (place: SavedPlace, targetDayNumber: number): boolean => {
+      const currentCfg = tripConfigRef.current;
+      const currentItins = itinerariesRef.current;
+
+      const currentArea = filterPlacesByArea(
+        allPlacesRef.current,
+        currentCfg.destinationCenter,
+        currentCfg.destinationBounds,
+        currentCfg.areaType || 'city',
+        currentCfg.customPolygon
+      );
+      const placesWithTarget = currentArea.some((p) => p.id === place.id)
+        ? currentArea
+        : [...currentArea, place];
+
+      const nextExcluded = (currentCfg.excludedPlaceIds || []).filter((id) => id !== place.id);
+      const cfgToUse: TripConfig =
+        nextExcluded.length !== (currentCfg.excludedPlaceIds || []).length
+          ? {
+              ...currentCfg,
+              excludedPlaceIds: nextExcluded.length > 0 ? nextExcluded : undefined,
+            }
+          : currentCfg;
+
+      const result = addOrMovePlaceIntoDayAndOptimize({
+        places: placesWithTarget,
+        members: membersRef.current,
+        config: cfgToUse,
+        currentItineraries: currentItins,
+        place,
+        targetDayNumber,
+      });
+
+      if (result.status === 'target_day_locked') {
+        showQuickToast(
+          tx(
+            `Il Giorno ${targetDayNumber} è bloccato. Sbloccalo prima di aggiungere tappe.`,
+            `Day ${targetDayNumber} is locked. Unlock it before adding stops.`
+          ),
+          'error'
+        );
+        return false;
+      }
+      if (result.status === 'source_day_locked') {
+        showQuickToast(
+          tx(
+            `Il Giorno ${result.sourceDayNumber} è bloccato. Sbloccalo prima di spostare «${place.title}».`,
+            `Day ${result.sourceDayNumber} is locked. Unlock it before moving "${place.title}".`
+          ),
+          'error'
+        );
+        return false;
+      }
+      if (result.status === 'fixed_on_other_day') {
+        showQuickToast(
+          tx(
+            `«${place.title}» è fissata con prenotazione nel Giorno ${result.sourceDayNumber}. Modificala da «Fissa» per spostarla.`,
+            `"${place.title}" is locked as a fixed booking on Day ${result.sourceDayNumber}. Edit it via "Lock" to move it.`
+          ),
+          'error'
+        );
+        return false;
+      }
+      if (result.status === 'already_in_target_day') {
+        showQuickToast(
+          tx(
+            `«${place.title}» è già presente nel Giorno ${targetDayNumber}.`,
+            `"${place.title}" is already in Day ${targetDayNumber}.`
+          )
+        );
+        return false;
+      }
+      if (result.status !== 'ok' || !result.nextItineraries) {
+        showQuickToast(
+          tx('Impossibile aggiungere la tappa al giorno selezionato.', 'Unable to add stop to the selected day.'),
+          'error'
+        );
+        return false;
+      }
+
+      if (cfgToUse !== currentCfg) {
+        tripConfigRef.current = cfgToUse;
+        setTripConfig(cfgToUse);
+        void dbSet(DB_KEYS.TRIP_CONFIG, cfgToUse);
+      }
+
+      itinerarySnapshotLockedRef.current = true;
+      itinerariesRef.current = result.nextItineraries;
+      setItineraries(result.nextItineraries);
+      void dbSet(DB_KEYS.ITINERARIES, result.nextItineraries);
+
+      showQuickToast(
+        result.wasMoved && result.sourceDayNumber
+          ? tx(
+              `«${place.title}» spostata da G${result.sourceDayNumber} a G${targetDayNumber} con entrambi i giorni ottimizzati.`,
+              `"${place.title}" moved from D${result.sourceDayNumber} to D${targetDayNumber} with both days optimized.`
+            )
+          : tx(
+              `«${place.title}» aggiunta a G${targetDayNumber} con percorso e orari ottimizzati.`,
+              `"${place.title}" added to D${targetDayNumber} with route and schedule optimized.`
+            )
+      );
+      return true;
+    },
+    [
+      allPlacesRef,
+      itinerariesRef,
+      itinerarySnapshotLockedRef,
+      membersRef,
+      setItineraries,
+      setTripConfig,
+      showQuickToast,
+      tripConfigRef,
+      tx,
+    ]
+  );
 
   const handleToggleListEnabled = (listId: string) => {
     const nextLists = lists.map((l) => (l.id === listId ? { ...l, enabled: !l.enabled } : l));
@@ -992,6 +1332,9 @@ export function useWorkspaceActions({
     handleCompleteAnchorPick,
     handleCancelAnchorPick,
     handleOptimizeSingleDay,
+    handleToggleLockDay,
+    handleToggleLockStopDuration,
+    handleAddOrMovePlaceFromMap,
     handleToggleListEnabled,
     handleChangePlaceRole,
     applyGroupChangeAndReoptimize,

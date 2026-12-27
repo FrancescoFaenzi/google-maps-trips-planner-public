@@ -4,8 +4,10 @@ import {
   Bookmark,
   Calendar,
   Loader2,
+  Lock,
   Navigation,
   Ticket,
+  Unlock,
 } from 'lucide-react';
 import { DayItinerary, SavedPlace, TripConfig } from '../../types/trip';
 import { BookingVerificationProgress } from '../TripPlannerView';
@@ -29,6 +31,8 @@ interface DayTimelineHeaderProps {
   activeDayTargetStart: string;
   activeDayTargetEnd: string;
   bookingProgress: BookingVerificationProgress;
+  isDayLocked: boolean;
+  onToggleLockDay: (dateIso: string) => void;
   onRequestSaveDay: (day: DayItinerary) => void;
   onVerifyBookingPlaces: (places: SavedPlace[], forceRefresh?: boolean) => void;
 }
@@ -45,16 +49,24 @@ export const DayTimelineHeader: React.FC<DayTimelineHeaderProps> = ({
   activeDayTargetStart,
   activeDayTargetEnd,
   bookingProgress,
+  isDayLocked,
+  onToggleLockDay,
   onRequestSaveDay,
   onVerifyBookingPlaces,
 }) => {
   const { lang, tx } = useLanguage();
 
   return (
-    <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs mb-5">
+    <div
+      className={`rounded-2xl p-5 shadow-2xs mb-5 border transition-colors ${
+        isDayLocked
+          ? 'bg-slate-50 border-slate-400/90'
+          : 'bg-white border-slate-200'
+      }`}
+    >
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 text-xs font-semibold text-blue-600 uppercase tracking-wider mb-1">
+          <div className="flex items-center gap-2 text-xs font-semibold text-blue-600 uppercase tracking-wider mb-1 flex-wrap">
             <Calendar className="w-3.5 h-3.5" />
             <span>
               {tx('Giorno', 'Day')} {activeDay.dayNumber}
@@ -64,6 +76,12 @@ export const DayTimelineHeader: React.FC<DayTimelineHeaderProps> = ({
             {activeDay.isCustomized && (
               <span className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded normal-case">
                 {tx('Personalizzato', 'Customized')}
+              </span>
+            )}
+            {isDayLocked && (
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-900 bg-slate-200/90 border border-slate-300 px-1.5 py-0.5 rounded normal-case">
+                <Lock className="w-2.5 h-2.5" />
+                <span>{tx('Giornata bloccata', 'Day locked')}</span>
               </span>
             )}
           </div>
@@ -149,6 +167,38 @@ export const DayTimelineHeader: React.FC<DayTimelineHeaderProps> = ({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => onToggleLockDay(activeDay.dateIso)}
+              className={`flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                isDayLocked
+                  ? 'bg-slate-900 hover:bg-slate-800 text-white border-slate-900 shadow-2xs'
+                  : 'bg-white hover:bg-slate-100 text-slate-800 border-slate-300'
+              }`}
+              title={
+                isDayLocked
+                  ? tx(
+                      'Sblocca questa giornata per tornare a modificarla o ottimizzarla',
+                      'Unlock this day to allow edits and optimizations again'
+                    )
+                  : tx(
+                      'Blocca interamente questa giornata: nessuna ottimizzazione né modifica manuale finché non la sblocchi',
+                      'Lock this entire day: immune to all optimizations and manual edits until unlocked'
+                    )
+              }
+            >
+              {isDayLocked ? (
+                <Unlock className="w-3.5 h-3.5 text-amber-300" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 text-slate-600" />
+              )}
+              <span>
+                {isDayLocked
+                  ? tx('Sblocca giornata', 'Unlock day')
+                  : tx('Blocca giornata', 'Lock day')}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => onRequestSaveDay(activeDay)}

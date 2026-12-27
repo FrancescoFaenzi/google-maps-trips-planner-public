@@ -25,6 +25,9 @@ import {
   normalizeAllowedTransitOptions,
   resolveTripDateRange,
 } from './transitAndConfig';
+import { snapDurationMinutes } from '../fixedStops';
+import { areInSameNeighborhood, extractNeighborhoodKey } from '../neighborhood';
+import { classifyOutdoorScenicPlace, estimateDaylightWindow } from '../solarDaylight';
 
 export interface RoutingProfile {
   targetRadiusMeters: number;
@@ -86,7 +89,7 @@ export function getCategoryDwellTimeMinutes(
   if (pace === 'relaxed') finalMins = Math.round(baseMinutes * 1.25);
   else if (pace === 'packed') finalMins = Math.round(baseMinutes * 0.8);
 
-  finalMins = Math.max(15, Math.round(finalMins / 5) * 5);
+  finalMins = snapDurationMinutes(finalMins, 300);
 
   const paceNote =
     pace === 'relaxed'
@@ -320,8 +323,8 @@ export function getRoutingProfile(
     };
   }
   return {
-    targetRadiusMeters: 1800,
-    hardPenaltyRadiusMeters: 2600,
+    targetRadiusMeters: 1500,
+    hardPenaltyRadiusMeters: 2300,
     preferDenseWalkablePockets: true,
     useProgressiveSweep: false,
   };
@@ -329,28 +332,37 @@ export function getRoutingProfile(
 
 export function optimizeBlockRoute<T extends { place: SavedPlace; customLabel?: string }>(
   items: T[],
-  startRef?: { lat: number; lng: number },
-  endRef?: { lat: number; lng: number }
+  startRef?: { lat: number; lng: number; neighborhoodKey?: string | null },
+  endRef?: { lat: number; lng: number },
+  options?: { preferNeighborhoodCohesion?: boolean }
 ): T[] {
   if (items.length <= 1) return items;
+
+  const sameHoodBonus = options?.preferNeighborhoodCohesion ? 340 : 140;
+
+  const legCost = (a: SavedPlace, b: SavedPlace): number => {
+    const d = calculateDistanceMeters(a.lat, a.lng, b.lat, b.lng);
+    return areInSameNeighborhood(a, b) ? Math.max(0, d - sameHoodBonus) : d;
+  };
 
   const routeDistance = (seq: T[]): number => {
     let total = 0;
     if (startRef) {
-      total += calculateDistanceMeters(
+      const firstDist = calculateDistanceMeters(
         startRef.lat,
         startRef.lng,
         seq[0].place.lat,
         seq[0].place.lng
       );
+      const firstKey = extractNeighborhoodKey(seq[0].place);
+      const hoodCredit =
+        startRef.neighborhoodKey && firstKey && startRef.neighborhoodKey === firstKey
+          ? sameHoodBonus
+          : 0;
+      total += Math.max(0, firstDist - hoodCredit);
     }
     for (let i = 0; i < seq.length - 1; i++) {
-      total += calculateDistanceMeters(
-        seq[i].place.lat,
-        seq[i].place.lng,
-        seq[i + 1].place.lat,
-        seq[i + 1].place.lng
-      );
+      total += legCost(seq[i].place, seq[i + 1].place);
     }
     if (endRef) {
       const last = seq[seq.length - 1].place;
@@ -368,35 +380,32 @@ export function optimizeBlockRoute<T extends { place: SavedPlace; customLabel?: 
   const route: T[] = [];
   let curLat = startRef ? startRef.lat : remaining[0].place.lat;
   let curLng = startRef ? startRef.lng : remaining[0].place.lng;
+  let curHoodKey: string | null = startRef
+    ? startRef.neighborhoodKey ?? null
+    : extractNeighborhoodKey(remaining[0].place);
 
   if (!startRef) {
     const first = remaining.shift()!;
     route.push(first);
     curLat = first.place.lat;
     curLng = first.place.lng;
+    curHoodKey = extractNeighborhoodKey(first.place);
   }
 
   while (remaining.length > 0) {
     let bestIdx = 0;
     let bestScore = Infinity;
     for (let i = 0; i < remaining.length; i++) {
-      const d = calculateDistanceMeters(
-        curLat,
-        curLng,
-        remaining[i].place.lat,
-        remaining[i].place.lng
-      );
+      const cand = remaining[i].place;
+      const d = calculateDistanceMeters(curLat, curLng, cand.lat, cand.lng);
+      const candHood = extractNeighborhoodKey(cand);
+      const hoodCredit = curHoodKey && candHood && curHoodKey === candHood ? sameHoodBonus : 0;
       // Slight directional pull away from endRef early so stops naturally progress toward endRef
       const endPull =
         endRef && remaining.length > 1
-          ? -calculateDistanceMeters(
-              remaining[i].place.lat,
-              remaining[i].place.lng,
-              endRef.lat,
-              endRef.lng
-            ) * 0.15
+          ? -calculateDistanceMeters(cand.lat, cand.lng, endRef.lat, endRef.lng) * 0.15
           : 0;
-      const score = d + endPull;
+      const score = Math.max(0, d - hoodCredit) + endPull;
       if (score < bestScore) {
         bestScore = score;
         bestIdx = i;
@@ -406,6 +415,7 @@ export function optimizeBlockRoute<T extends { place: SavedPlace; customLabel?: 
     route.push(next);
     curLat = next.place.lat;
     curLng = next.place.lng;
+    curHoodKey = extractNeighborhoodKey(next.place);
   }
 
   if (route.length >= 3) {
@@ -641,12 +651,14 @@ export function buildEligiblePools(
 }
 
 /**
- * Reorders an afternoon sightseeing block if placing earlier-closing places first avoids closing-time overflows.
+ * Reorders an afternoon sightseeing block if placing earlier-closing places or daylight-sensitive
+ * outdoor parks/gardens first avoids closing-time overflows and darkness in early-sunset seasons.
  */
-export function adjustBlockForClosingTimes(
-  items: Array<{ place: SavedPlace; customLabel?: string }>,
-  weekday: number
-): Array<{ place: SavedPlace; customLabel?: string }> {
+export function adjustBlockForClosingTimes<T extends { place: SavedPlace; customLabel?: string }>(
+  items: T[],
+  weekday: number,
+  dateIso?: string
+): T[] {
   if (items.length <= 1) return items;
 
   const getEarliestAfternoonClose = (p: SavedPlace): number => {
@@ -657,19 +669,34 @@ export function adjustBlockForClosingTimes(
     return Math.min(...afternoonIntervals.map(([, end]) => end));
   };
 
-  // Only prioritize items that close strictly before 18:15 (1095 mins)
-  const earlyClosers: typeof items = [];
-  const normalItems: typeof items = [];
+  const getEffectiveDeadline = (p: SavedPlace): number => {
+    let deadline = getEarliestAfternoonClose(p);
+    if (dateIso) {
+      const outdoorKind = classifyOutdoorScenicPlace(p);
+      if (outdoorKind === 'garden_park' || outdoorKind === 'viewpoint_scenic') {
+        const daylight = estimateDaylightWindow(p.lat, dateIso);
+        // When sunset is before 18:45 (autumn/winter/early spring), prioritize outdoor beauty before dark!
+        if (daylight.sunsetMins <= 1125) {
+          deadline = Math.min(deadline, daylight.sunsetMins - 15);
+        }
+      }
+    }
+    return deadline;
+  };
+
+  // Prioritize items that close or lose daylight before 18:15 (1095 mins)
+  const earlyPriority: T[] = [];
+  const normalItems: T[] = [];
   for (const it of items) {
-    const closeMin = getEarliestAfternoonClose(it.place);
-    if (closeMin <= 1095) earlyClosers.push(it);
+    const deadlineMin = getEffectiveDeadline(it.place);
+    if (deadlineMin <= 1095) earlyPriority.push(it);
     else normalItems.push(it);
   }
 
-  if (earlyClosers.length === 0 || normalItems.length === 0) return items;
+  if (earlyPriority.length === 0 || normalItems.length === 0) return items;
 
-  earlyClosers.sort(
-    (a, b) => getEarliestAfternoonClose(a.place) - getEarliestAfternoonClose(b.place)
+  earlyPriority.sort(
+    (a, b) => getEffectiveDeadline(a.place) - getEffectiveDeadline(b.place)
   );
-  return [...earlyClosers, ...normalItems];
+  return [...earlyPriority, ...normalItems];
 }

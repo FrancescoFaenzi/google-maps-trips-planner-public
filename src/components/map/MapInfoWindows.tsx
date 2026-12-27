@@ -2,7 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { InfoWindow } from '@vis.gl/react-google-maps';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   ArrowRight,
+  CalendarPlus,
   Check,
   CheckCircle2,
   Clock,
@@ -18,6 +20,7 @@ import {
 } from 'lucide-react';
 import {
   AnchorLocation,
+  DayItinerary,
   FixedStopBooking,
   GroupMember,
   MapListSource,
@@ -25,7 +28,11 @@ import {
   PlaceRole,
   SavedPlace,
 } from '../../types/trip';
-import { findFixedStopByPlaceId, getFixedStopEndTime } from '../../utils/fixedStops';
+import {
+  findFixedStopByPlaceId,
+  getFixedStopEndTime,
+  isDayDateLocked,
+} from '../../utils/fixedStops';
 import {
   RouteVisualSegment,
   getFallbackReasonLabel,
@@ -123,6 +130,9 @@ interface MapInfoWindowsProps {
   onClosePlace: () => void;
   itineraryStopDict: Record<string, ItineraryStopMeta>;
   allDaysItineraryDict: Record<string, ItineraryStopMeta>;
+  itineraries?: DayItinerary[];
+  activeDayFilter?: number | 'all';
+  lockedDayDates?: string[];
   lists: MapListSource[];
   members: GroupMember[];
   onChangePlaceRole: (placeId: string, newRole: PlaceRole) => void;
@@ -130,6 +140,7 @@ interface MapInfoWindowsProps {
   onJumpToItineraryStop: (dayNumber: number, placeId: string) => void;
   fixedStops?: FixedStopBooking[];
   onOpenFixedStopModal?: (place: SavedPlace) => void;
+  onAddOrMovePlaceToDay?: (place: SavedPlace, targetDayNumber: number) => boolean;
   globalBaseLocation?: AnchorLocation | null;
   onSetPlaceAsGlobalBase?: (place: SavedPlace) => void;
   inlineMustSeeState: InlineMustSeeState | null;
@@ -141,6 +152,7 @@ interface MapInfoWindowsProps {
     title: string;
     listId: string;
     role: PlaceRole;
+    addToDayNumber?: number;
   }) => void;
   onOpenExistingPlace: (placeId: string) => void;
 }
@@ -157,6 +169,9 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
   onClosePlace,
   itineraryStopDict,
   allDaysItineraryDict,
+  itineraries = [],
+  activeDayFilter = 'all',
+  lockedDayDates = [],
   lists,
   members,
   onChangePlaceRole,
@@ -164,6 +179,7 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
   onJumpToItineraryStop,
   fixedStops = [],
   onOpenFixedStopModal,
+  onAddOrMovePlaceToDay,
   globalBaseLocation,
   onSetPlaceAsGlobalBase,
   inlineMustSeeState,
@@ -183,6 +199,29 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
   const [draftListId, setDraftListId] = useState<string>(defaultListId);
   const [draftRole, setDraftRole] = useState<PlaceRole>('attraction');
   const [showDraftLockNotice, setShowDraftLockNotice] = useState<boolean>(false);
+  const [selectedTargetDayNum, setSelectedTargetDayNum] = useState<number>(
+    typeof activeDayFilter === 'number' ? activeDayFilter : itineraries[0]?.dayNumber ?? 1
+  );
+  const [pendingMoveConfirm, setPendingMoveConfirm] = useState<{
+    placeId: string;
+    fromDayNumber: number;
+    toDayNumber: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (typeof activeDayFilter === 'number') {
+      setSelectedTargetDayNum(activeDayFilter);
+    } else if (
+      itineraries.length > 0 &&
+      !itineraries.some((d) => d.dayNumber === selectedTargetDayNum)
+    ) {
+      setSelectedTargetDayNum(itineraries[0].dayNumber);
+    }
+  }, [activeDayFilter, itineraries, selectedTargetDayNum]);
+
+  useEffect(() => {
+    setPendingMoveConfirm(null);
+  }, [selectedPlace?.id, selectedTargetDayNum, activeDayFilter]);
 
   useEffect(() => {
     setShowDraftLockNotice(false);
@@ -628,6 +667,85 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
                   </button>
                 </div>
 
+                {/* Save & immediately add to itinerary day (auto-saves into selected list + optimizes day) */}
+                {itineraries.length > 0 && onAddOrMovePlaceToDay && (() => {
+                  const targetDayObj =
+                    (typeof activeDayFilter === 'number'
+                      ? itineraries.find((d) => d.dayNumber === activeDayFilter)
+                      : itineraries.find((d) => d.dayNumber === selectedTargetDayNum)) ||
+                    itineraries[0];
+                  if (!targetDayObj) return null;
+                  const targetLocked = isDayDateLocked(lockedDayDates, targetDayObj.dateIso);
+                  return (
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-1.5">
+                        {activeDayFilter === 'all' && itineraries.length > 1 && (
+                          <select
+                            value={targetDayObj.dayNumber}
+                            onChange={(e) => setSelectedTargetDayNum(Number(e.target.value))}
+                            aria-label={tx('Giorno destinazione', 'Target day')}
+                            className="px-1.5 py-1.5 rounded-lg border border-blue-200 bg-white text-[11px] font-bold text-slate-800 shrink-0"
+                          >
+                            {itineraries.map((d) => {
+                              const locked = isDayDateLocked(lockedDayDates, d.dateIso);
+                              return (
+                                <option key={d.dayNumber} value={d.dayNumber}>
+                                  {tx(`G${d.dayNumber}`, `D${d.dayNumber}`)}
+                                  {locked ? ' 🔒' : ''}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        )}
+                        <button
+                          type="button"
+                          disabled={targetLocked || (draftNewPlace.isLoading && !draftTitle.trim())}
+                          onClick={() => {
+                            setShowDraftLockNotice(false);
+                            onConfirmAddDraftPlace({
+                              title:
+                                draftTitle.trim() ||
+                                draftNewPlace.title ||
+                                tx('Luogo salvato su mappa', 'Place saved on map'),
+                              listId: draftListId,
+                              role: draftRole,
+                              addToDayNumber: targetDayObj.dayNumber,
+                            });
+                          }}
+                          className="flex-1 py-1.5 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                          title={
+                            targetLocked
+                              ? tx(
+                                  `Giorno ${targetDayObj.dayNumber} bloccato in Itinerario`,
+                                  `Day ${targetDayObj.dayNumber} is locked in Itinerary`
+                                )
+                              : tx(
+                                  `Salva nella lista scelta e inserisci nel Giorno ${targetDayObj.dayNumber} ottimizzando il percorso`,
+                                  `Save to the selected list and add to Day ${targetDayObj.dayNumber} with route optimization`
+                                )
+                          }
+                        >
+                          <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {tx(
+                              `Salva e aggiungi al G${targetDayObj.dayNumber}`,
+                              `Save & add to D${targetDayObj.dayNumber}`
+                            )}
+                          </span>
+                        </button>
+                      </div>
+                      {targetLocked && (
+                        <p className="text-[10px] text-amber-800 font-semibold">
+                          {tx(
+                            `G${targetDayObj.dayNumber} bloccato: sbloccalo in Itinerario per aggiungere tappe.`,
+                            `D${targetDayObj.dayNumber} is locked: unlock it in Itinerary to add stops.`
+                          )}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {showDraftLockNotice && (
                   <div
                     role="alert"
@@ -879,6 +997,173 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
                 </div>
               );
             })()}
+
+            {/* Quick Add to displayed day (or Move from another day with confirmation) */}
+            {itineraries.length > 0 &&
+              onAddOrMovePlaceToDay &&
+              !selectedPlace.needsGeocoding &&
+              (() => {
+                const targetDayObj =
+                  (typeof activeDayFilter === 'number'
+                    ? itineraries.find((d) => d.dayNumber === activeDayFilter)
+                    : itineraries.find((d) => d.dayNumber === selectedTargetDayNum)) ||
+                  itineraries[0];
+                if (!targetDayObj) return null;
+
+                const currentScheduledMeta = allDaysItineraryDict[selectedPlace.id];
+                const currentScheduledDay = currentScheduledMeta?.dayNumber ?? null;
+                if (currentScheduledDay === targetDayObj.dayNumber) return null;
+
+                const sourceDayObj =
+                  currentScheduledDay !== null
+                    ? itineraries.find((d) => d.dayNumber === currentScheduledDay) || null
+                    : null;
+                const targetLocked = isDayDateLocked(lockedDayDates, targetDayObj.dateIso);
+                const sourceLocked = sourceDayObj
+                  ? isDayDateLocked(lockedDayDates, sourceDayObj.dateIso)
+                  : false;
+                const existingFixed = findFixedStopByPlaceId(fixedStops, selectedPlace.id);
+                const isMovingAcrossDays = currentScheduledDay !== null;
+                const blockedByFixed = Boolean(isMovingAcrossDays && existingFixed);
+                const blockedByLock = targetLocked || sourceLocked;
+                const isConfirmOpen =
+                  pendingMoveConfirm &&
+                  pendingMoveConfirm.placeId === selectedPlace.id &&
+                  pendingMoveConfirm.toDayNumber === targetDayObj.dayNumber;
+
+                return (
+                  <div className="mt-2 pt-2 border-t border-slate-100 space-y-1.5">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-[10px] font-semibold text-slate-500">
+                        {tx('Itinerario:', 'Itinerary:')}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {activeDayFilter === 'all' && itineraries.length > 1 && (
+                          <select
+                            value={targetDayObj.dayNumber}
+                            onChange={(e) => setSelectedTargetDayNum(Number(e.target.value))}
+                            aria-label={tx('Giorno destinazione', 'Target day')}
+                            className="px-1.5 py-1 rounded-md border border-slate-300 bg-white text-[11px] font-bold text-slate-800"
+                          >
+                            {itineraries.map((d) => {
+                              const locked = isDayDateLocked(lockedDayDates, d.dateIso);
+                              return (
+                                <option key={d.dayNumber} value={d.dayNumber}>
+                                  {tx(`G${d.dayNumber}`, `D${d.dayNumber}`)}
+                                  {locked ? ' 🔒' : ''}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        )}
+                        <button
+                          type="button"
+                          disabled={blockedByFixed || blockedByLock}
+                          onClick={() => {
+                            if (isMovingAcrossDays && currentScheduledDay !== null) {
+                              setPendingMoveConfirm({
+                                placeId: selectedPlace.id,
+                                fromDayNumber: currentScheduledDay,
+                                toDayNumber: targetDayObj.dayNumber,
+                              });
+                            } else {
+                              onAddOrMovePlaceToDay(selectedPlace, targetDayObj.dayNumber);
+                            }
+                          }}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-md border transition-colors ${
+                            blockedByFixed || blockedByLock
+                              ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                              : isMovingAcrossDays
+                              ? 'bg-amber-600 text-white border-amber-600 hover:bg-amber-700 cursor-pointer'
+                              : 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700 cursor-pointer'
+                          }`}
+                        >
+                          {isMovingAcrossDays ? (
+                            <ArrowLeftRight className="w-3 h-3 shrink-0" />
+                          ) : (
+                            <CalendarPlus className="w-3 h-3 shrink-0" />
+                          )}
+                          <span>
+                            {isMovingAcrossDays
+                              ? tx(
+                                  `Sposta in G${targetDayObj.dayNumber}`,
+                                  `Move to D${targetDayObj.dayNumber}`
+                                )
+                              : tx(
+                                  `Aggiungi al G${targetDayObj.dayNumber}`,
+                                  `Add to D${targetDayObj.dayNumber}`
+                                )}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {blockedByFixed && (
+                      <p className="text-[10px] text-indigo-800 bg-indigo-50 border border-indigo-200 rounded px-2 py-1 leading-snug">
+                        {tx(
+                          `Tappa fissata nel G${currentScheduledDay}: usa il tasto Fissa sopra per cambiare giorno.`,
+                          `Stop is locked on D${currentScheduledDay}: use Lock above to move it.`
+                        )}
+                      </p>
+                    )}
+
+                    {!blockedByFixed && blockedByLock && (
+                      <p className="text-[10px] text-amber-900 bg-amber-50 border border-amber-200 rounded px-2 py-1 leading-snug">
+                        {targetLocked && sourceLocked
+                          ? tx(
+                              `Sia G${currentScheduledDay} che G${targetDayObj.dayNumber} sono bloccati.`,
+                              `Both D${currentScheduledDay} and D${targetDayObj.dayNumber} are locked.`
+                            )
+                          : targetLocked
+                          ? tx(
+                              `G${targetDayObj.dayNumber} è bloccato: sbloccalo in Itinerario per aggiungere tappe.`,
+                              `D${targetDayObj.dayNumber} is locked: unlock it in Itinerary to add stops.`
+                            )
+                          : tx(
+                              `G${currentScheduledDay} è bloccato: sbloccalo in Itinerario per spostare questa tappa.`,
+                              `D${currentScheduledDay} is locked: unlock it in Itinerary to move this stop.`
+                            )}
+                      </p>
+                    )}
+
+                    {isConfirmOpen && pendingMoveConfirm && (
+                      <div className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-950 space-y-2">
+                        <div className="flex items-start gap-1.5 leading-snug">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                          <span>
+                            {tx(
+                              `Questo luogo è già nel G${pendingMoveConfirm.fromDayNumber}. Vuoi spostarlo nel G${pendingMoveConfirm.toDayNumber} ottimizzando automaticamente entrambi i giorni?`,
+                              `This place is already on D${pendingMoveConfirm.fromDayNumber}. Move it to D${pendingMoveConfirm.toDayNumber} and auto-optimize both days?`
+                            )}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onAddOrMovePlaceToDay(
+                                selectedPlace,
+                                pendingMoveConfirm.toDayNumber
+                              );
+                              setPendingMoveConfirm(null);
+                            }}
+                            className="flex-1 py-1 px-2 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer transition-colors"
+                          >
+                            {tx('Conferma e ottimizza', 'Confirm & optimize')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPendingMoveConfirm(null)}
+                            className="py-1 px-2 rounded-md bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-semibold cursor-pointer transition-colors"
+                          >
+                            {tx('Annulla', 'Cancel')}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
             {/* Set as Global Stay Base shortcut (updates Itinerary global base & preserves per-day overrides) */}
             {onSetPlaceAsGlobalBase && !selectedPlace.needsGeocoding && (() => {

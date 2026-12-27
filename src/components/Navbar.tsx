@@ -2,13 +2,14 @@ import React from 'react';
 import {
   Map,
   Calendar,
+  Table2,
   ListChecks,
   Users,
   Compass,
 } from 'lucide-react';
 import { FlagEN, FlagIT, useLanguage } from '../i18n/LanguageContext';
 
-export type ActiveTab = 'map' | 'planner' | 'places' | 'group';
+export type ActiveTab = 'map' | 'planner' | 'table' | 'places' | 'group';
 
 interface NavbarProps {
   activeTab: ActiveTab;
@@ -30,6 +31,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const tabs: { id: ActiveTab; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: 'map', label: tx('Mappa', 'Map'), icon: <Map className="w-4 h-4" /> },
     { id: 'planner', label: tx('Itinerario', 'Itinerary'), icon: <Calendar className="w-4 h-4" /> },
+    { id: 'table', label: tx('Tabella', 'Table'), icon: <Table2 className="w-4 h-4" /> },
     {
       id: 'places',
       label: tx('Liste & Luoghi', 'Lists & Places'),

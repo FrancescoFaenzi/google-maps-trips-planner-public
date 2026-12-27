@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronDown, ChevronUp, ExternalLink, Layers, Plus, Star } from 'lucide-react';
+import { ChevronDown, ChevronUp, ExternalLink, Layers, Lock, Plus, Star } from 'lucide-react';
 import { DayItinerary, ItineraryStop, SavedPlace } from '../../types/trip';
 import { formatDistance } from '../../utils/tripOptimizer';
 import { DayHypothesisCandidate } from '../../utils/stopAlternatives';
@@ -11,6 +11,7 @@ import {
 
 interface DayAdditionsPanelProps {
   activeDay: DayItinerary;
+  isDayLocked?: boolean;
   showAddPickerForDay: number | null;
   addPickerSearch: string;
   unassignedPlaces: SavedPlace[];
@@ -32,6 +33,7 @@ interface DayAdditionsPanelProps {
 
 export const DayAdditionsPanel: React.FC<DayAdditionsPanelProps> = ({
   activeDay,
+  isDayLocked = false,
   showAddPickerForDay,
   addPickerSearch,
   unassignedPlaces,
@@ -50,15 +52,25 @@ export const DayAdditionsPanel: React.FC<DayAdditionsPanelProps> = ({
 
   return (
     <>
-      {/* Add Stop to Day */}
-      <div className="pt-2">
-        {showAddPickerForDay === activeDay.dayNumber ? (
-          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4">
+      {/* Add Stop to Day (at bottom of timeline) */}
+      <div className="pt-3">
+        {isDayLocked ? (
+          <div className="w-full py-2.5 px-4 border border-dashed border-slate-300 bg-slate-100/70 rounded-xl text-xs font-semibold text-slate-500 flex items-center justify-center gap-1.5">
+            <Lock className="w-3.5 h-3.5" />
+            <span>
+              {tx(
+                `Giorno ${activeDay.dayNumber} bloccato: sbloccalo per aggiungere tappe`,
+                `Day ${activeDay.dayNumber} is locked: unlock it to add stops`
+              )}
+            </span>
+          </div>
+        ) : showAddPickerForDay === activeDay.dayNumber ? (
+          <div className="bg-white border border-slate-300 rounded-xl p-4 shadow-xs">
             <div className="flex items-center justify-between mb-2">
               <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
                 {tx(
-                  `Inserisci un luogo salvato nel Giorno ${activeDay.dayNumber} (${formatLocalizedDayLabel(activeDay.dateIso, lang, activeDay.date)})`,
-                  `Add a saved place to Day ${activeDay.dayNumber} (${formatLocalizedDayLabel(activeDay.dateIso, lang, activeDay.date)})`
+                  `Aggiungi in fondo al Giorno ${activeDay.dayNumber} (${formatLocalizedDayLabel(activeDay.dateIso, lang, activeDay.date)})`,
+                  `Append a saved place to Day ${activeDay.dayNumber} (${formatLocalizedDayLabel(activeDay.dateIso, lang, activeDay.date)})`
                 )}
               </h4>
               <button
@@ -114,13 +126,13 @@ export const DayAdditionsPanel: React.FC<DayAdditionsPanelProps> = ({
           <button
             type="button"
             onClick={() => onSetShowAddPickerForDay(activeDay.dayNumber)}
-            className="w-full py-2.5 border border-dashed border-slate-300 hover:border-blue-500 hover:bg-blue-50/40 rounded-xl text-xs font-semibold text-slate-600 hover:text-blue-600 transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+            className="w-full py-2.5 bg-white border border-dashed border-slate-300 hover:border-blue-500 hover:bg-blue-50/40 rounded-xl text-xs font-semibold text-slate-700 hover:text-blue-700 transition-all flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>
               {tx(
-                `Aggiungi un altro luogo salvato al Giorno ${activeDay.dayNumber} (${formatLocalizedDayLabel(activeDay.dateIso, lang, activeDay.date)})`,
-                `Add another saved place to Day ${activeDay.dayNumber} (${formatLocalizedDayLabel(activeDay.dateIso, lang, activeDay.date)})`
+                `Aggiungi in fondo al Giorno ${activeDay.dayNumber} (${formatLocalizedDayLabel(activeDay.dateIso, lang, activeDay.date)})`,
+                `Add saved place at bottom of Day ${activeDay.dayNumber} (${formatLocalizedDayLabel(activeDay.dateIso, lang, activeDay.date)})`
               )}
             </span>
           </button>
@@ -253,6 +265,7 @@ export const DayAdditionsPanel: React.FC<DayAdditionsPanelProps> = ({
                           </select>
                           <button
                             type="button"
+                            disabled={isDayLocked}
                             onClick={() =>
                               onAddHypothesisToDay(
                                 activeDay.dayNumber,
@@ -260,7 +273,7 @@ export const DayAdditionsPanel: React.FC<DayAdditionsPanelProps> = ({
                                 chosenTargetIdx
                               )
                             }
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-amber-950 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-amber-950 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
                             title={tx(
                               'Inserisce come alternativa sovrapposta nella stessa fascia oraria senza spostare le altre tappe',
                               'Insert as a parallel option in the same time slot without shifting other stops'
@@ -274,8 +287,9 @@ export const DayAdditionsPanel: React.FC<DayAdditionsPanelProps> = ({
 
                       <button
                         type="button"
+                        disabled={isDayLocked}
                         onClick={() => onAddHypothesisToDay(activeDay.dayNumber, item.place)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
                         title={tx(
                           'Aggiunge in coda al giorno (solo se non manda fuori orario altre tappe)',
                           'Append to the end of the day (only if no other stop goes out of hours)'

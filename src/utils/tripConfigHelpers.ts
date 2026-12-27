@@ -12,7 +12,11 @@ import {
   getTodayIso,
 } from './openingHours';
 import { normalizeTimeWindow } from './timeWindow';
-import { normalizeFixedStops } from './fixedStops';
+import {
+  normalizeFixedStops,
+  normalizeLockedDayDates,
+  normalizeLockedStopDurations,
+} from './fixedStops';
 import { AnchorSlotTarget } from '../components/DailyAnchorsPanel';
 import { AppLanguage } from '../i18n/LanguageContext';
 
@@ -92,6 +96,8 @@ export function createInitialTripConfig(): TripConfig {
     includeAperitivoWindow: true,
     includeDinnerWindow: true,
     fixedStops: [],
+    lockedDayDates: [],
+    lockedStopDurations: {},
     dayOverrides: {},
   };
 }
@@ -135,6 +141,8 @@ export function normalizeTripConfig(raw: TripConfig): TripConfig {
     allowedTransitOptions: normalizedOptions,
     travelMode: deriveTravelModeFromOptions(normalizedOptions),
     fixedStops: normalizeFixedStops(raw.fixedStops),
+    lockedDayDates: normalizeLockedDayDates(raw.lockedDayDates),
+    lockedStopDurations: normalizeLockedStopDurations(raw.lockedStopDurations),
     dayOverrides: raw.dayOverrides || {},
   };
 }

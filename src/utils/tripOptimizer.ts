@@ -13,7 +13,10 @@ import {
 import {
   FixedStopOptimizeScope,
   getFixedStopsForDate,
+  isDayDateLocked,
   normalizeFixedStops,
+  normalizeLockedDayDates,
+  normalizeLockedStopDurations,
 } from './fixedStops';
 import {
   DEFAULT_DAILY_PACE_CONFIG,
@@ -99,15 +102,34 @@ export type {
 export function optimizeGroupTrip(
   places: SavedPlace[],
   members: GroupMember[],
-  config: TripConfig
+  config: TripConfig,
+  existingItineraries?: DayItinerary[]
 ): DayItinerary[] {
   const pools = buildEligiblePools(places, config, members);
   const allFixedStops = normalizeFixedStops(config.fixedStops);
+  const lockedDayDates = normalizeLockedDayDates(config.lockedDayDates);
+  const lockedDateSet = new Set(lockedDayDates);
+  const lockedStopDurations = normalizeLockedStopDurations(config.lockedStopDurations);
   const dateIsos = resolveTripDateRange(config);
   const dateSet = new Set(dateIsos);
   const inRangeFixedStops = allFixedStops.filter((fs) => dateSet.has(fs.dateIso));
 
-  if (pools.poolSource.length === 0 && inRangeFixedStops.length === 0) return [];
+  const preservedLockedByDate = new Map<string, DayItinerary>();
+  if (Array.isArray(existingItineraries) && lockedDateSet.size > 0) {
+    for (const day of existingItineraries) {
+      if (day?.dateIso && lockedDateSet.has(day.dateIso) && dateSet.has(day.dateIso)) {
+        preservedLockedByDate.set(day.dateIso, day);
+      }
+    }
+  }
+
+  if (
+    pools.poolSource.length === 0 &&
+    inRangeFixedStops.length === 0 &&
+    preservedLockedByDate.size === 0
+  ) {
+    return [];
+  }
 
   const placesById = new Map<string, SavedPlace>();
   for (const p of places) {
@@ -128,10 +150,19 @@ export function optimizeGroupTrip(
   const usageCount = new Map<string, number>();
   pools.poolSource.forEach((p) => usageCount.set(p.id, 0));
 
+  // Reserve all stops already frozen inside locked days so unlocked days never duplicate them
+  const reservedPlaceIdSet = new Set<string>();
+  preservedLockedByDate.forEach((lockedDay) => {
+    lockedDay.stops.forEach((st) => {
+      if (st.anchorKind || st.removedState) return;
+      reservedPlaceIdSet.add(st.placeId);
+      usageCount.set(st.placeId, (usageCount.get(st.placeId) || 0) + 1);
+    });
+  });
+
   // Reserve every in-range fixed stop up front so it is never duplicated onto another day
-  const fixedPlaceIdSet = new Set<string>();
   for (const fs of inRangeFixedStops) {
-    fixedPlaceIdSet.add(fs.placeId);
+    reservedPlaceIdSet.add(fs.placeId);
     usageCount.set(fs.placeId, (usageCount.get(fs.placeId) || 0) + 1);
   }
 
@@ -153,9 +184,9 @@ export function optimizeGroupTrip(
         )
       : Array.from({ length: daysCount }, () => fallbackCenterAnchor);
 
-  // Assign every non-fixed Must-see place (that is NOT confirmed closed on all dates) to the best open day
+  // Assign every non-fixed, non-locked-day Must-see place to the best open UNLOCKED day
   const mustSeePlaces = pools.poolSource.filter(
-    (p) => !fixedPlaceIdSet.has(p.id) && getPlaceVoteStatus(p, members) === 'must_see'
+    (p) => !reservedPlaceIdSet.has(p.id) && getPlaceVoteStatus(p, members) === 'must_see'
   );
   const dayMustSees: Array<SavedPlace[]> = Array.from({ length: daysCount }, () => []);
 
@@ -163,6 +194,7 @@ export function optimizeGroupTrip(
     let bestDayIdx = -1;
     let bestDayCost = Infinity;
     for (let dIdx = 0; dIdx < daysCount; dIdx++) {
+      if (preservedLockedByDate.has(dateIsos[dIdx])) continue;
       const wd = getWeekdayFromIso(dateIsos[dIdx]);
       const openStatus = isPlaceOpenAnyTimeOnWeekday(ms, wd);
       if (openStatus === 'closed') continue;
@@ -188,6 +220,15 @@ export function optimizeGroupTrip(
 
   for (let dayIdx = 0; dayIdx < daysCount; dayIdx++) {
     const dateIso = dateIsos[dayIdx];
+    const preserved = preservedLockedByDate.get(dateIso);
+    if (preserved) {
+      dayItineraries.push({
+        ...preserved,
+        dayNumber: dayIdx + 1,
+      });
+      continue;
+    }
+
     const eff = resolveEffectiveDayConfig(config, dateIso);
     const dayFixedStops = getFixedStopsForDate(inRangeFixedStops, dateIso);
 
@@ -224,6 +265,8 @@ export function optimizeGroupTrip(
       guaranteedMustSees: dayMustSees[dayIdx],
       fixedStops: dayFixedStops,
       placesById,
+      lockedStopDurations,
+      hardReservedIds: reservedPlaceIdSet,
     });
 
     dayItineraries.push(dayPlan);
@@ -241,20 +284,37 @@ export function optimizeSingleDay(
   members: GroupMember[],
   config: TripConfig,
   currentItineraries: DayItinerary[],
-  targetDayIndex: number
+  targetDayIndex: number,
+  options?: {
+    guaranteedExtraPlaces?: SavedPlace[];
+    overrideAnchor?: { lat: number; lng: number; zoneHint: string };
+  }
 ): DayItinerary[] {
   if (targetDayIndex < 0 || targetDayIndex >= currentItineraries.length) {
     return currentItineraries;
   }
 
-  const pools = buildEligiblePools(places, config, members);
-  const allFixedStops = normalizeFixedStops(config.fixedStops);
   const targetDay = currentItineraries[targetDayIndex];
   const dateIsos = resolveTripDateRange(config);
   const dateIso = targetDay.dateIso || dateIsos[targetDayIndex] || getTodayIso();
+
+  // Locked days are strictly immune to single-day optimization
+  if (isDayDateLocked(config.lockedDayDates, dateIso)) {
+    return currentItineraries;
+  }
+
+  const pools = buildEligiblePools(places, config, members);
+  const allFixedStops = normalizeFixedStops(config.fixedStops);
+  const lockedStopDurations = normalizeLockedStopDurations(config.lockedStopDurations);
   const dayFixedStops = getFixedStopsForDate(allFixedStops, dateIso);
 
-  if (pools.poolSource.length === 0 && dayFixedStops.length === 0) return currentItineraries;
+  if (
+    pools.poolSource.length === 0 &&
+    dayFixedStops.length === 0 &&
+    (!options?.guaranteedExtraPlaces || options.guaranteedExtraPlaces.length === 0)
+  ) {
+    return currentItineraries;
+  }
 
   const placesById = new Map<string, SavedPlace>();
   for (const p of places) {
@@ -315,7 +375,26 @@ export function optimizeSingleDay(
           eff.variationSeed
         )
       : [fallbackCenterAnchor];
-  const anchor = anchors[targetDayIndex] || anchors[0] || fallbackCenterAnchor;
+  const anchor = options?.overrideAnchor || anchors[targetDayIndex] || anchors[0] || fallbackCenterAnchor;
+
+  const extraGuaranteed = (options?.guaranteedExtraPlaces || []).filter(
+    (p) => !fixedPlaceIdSet.has(p.id)
+  );
+  const mergedGuaranteedMap = new Map<string, SavedPlace>();
+  for (const p of extraGuaranteed) mergedGuaranteedMap.set(p.id, p);
+  for (const p of openUnscheduledMustSees) {
+    if (!mergedGuaranteedMap.has(p.id)) mergedGuaranteedMap.set(p.id, p);
+  }
+
+  const hardReservedIds = new Set<string>(fixedPlaceIdSet);
+  currentItineraries.forEach((day, idx) => {
+    if (idx === targetDayIndex) return;
+    if (!isDayDateLocked(config.lockedDayDates, day.dateIso)) return;
+    day.stops.forEach((st) => {
+      if (st.anchorKind || st.removedState) return;
+      hardReservedIds.add(st.placeId);
+    });
+  });
 
   const updatedDay = buildSingleDayItinerary({
     dayIdx: targetDayIndex,
@@ -325,9 +404,11 @@ export function optimizeSingleDay(
     pools,
     scoreMap,
     usageCount,
-    guaranteedMustSees: openUnscheduledMustSees,
+    guaranteedMustSees: Array.from(mergedGuaranteedMap.values()),
     fixedStops: dayFixedStops,
     placesById,
+    lockedStopDurations,
+    hardReservedIds,
   });
 
   return currentItineraries.map((day, idx) => (idx === targetDayIndex ? updatedDay : day));
@@ -365,10 +446,11 @@ export function applyFixedStopToItineraries({
     ? places
     : [...places, resolvedPlace];
 
-  // 1. Track and clean any active occurrences of this place on OTHER days
+  // 1. Track and clean any active occurrences of this place on OTHER unlocked days
   const sourceDayIndices: number[] = [];
   let workingItins = currentItineraries.map((day, idx) => {
     if (idx === targetDayIdx) return day;
+    if (isDayDateLocked(config.lockedDayDates, day.dateIso)) return day;
     const hasActiveOnOtherDay = day.stops.some(
       (s) =>
         !s.removedState &&
@@ -392,7 +474,10 @@ export function applyFixedStopToItineraries({
     optimizeScope === 'both' || optimizeScope === 'source_only';
 
   // 2. Update the target day FIRST so source-day optimization sees booking.placeId as already scheduled
-  if (targetDayIdx >= 0) {
+  if (
+    targetDayIdx >= 0 &&
+    !isDayDateLocked(config.lockedDayDates, workingItins[targetDayIdx]?.dateIso)
+  ) {
     if (shouldOptimizeTarget) {
       workingItins = optimizeSingleDay(
         placesWithTarget,
@@ -410,9 +495,10 @@ export function applyFixedStopToItineraries({
     }
   }
 
-  // 3. Optionally optimize each source day from which the stop was moved
+  // 3. Optionally optimize each unlocked source day from which the stop was moved
   if (shouldOptimizeSource && sourceDayIndices.length > 0) {
     for (const srcIdx of sourceDayIndices) {
+      if (isDayDateLocked(config.lockedDayDates, workingItins[srcIdx]?.dateIso)) continue;
       workingItins = optimizeSingleDay(
         placesWithTarget,
         members,
@@ -424,5 +510,169 @@ export function applyFixedStopToItineraries({
   }
 
   return workingItins;
+}
+
+export interface AddOrMovePlaceToDayResult {
+  status:
+    | 'ok'
+    | 'already_in_target_day'
+    | 'target_day_locked'
+    | 'source_day_locked'
+    | 'fixed_on_other_day'
+    | 'invalid';
+  nextItineraries?: DayItinerary[];
+  sourceDayNumber?: number;
+  targetDayNumber?: number;
+  wasMoved?: boolean;
+}
+
+/**
+ * Adds a place (not currently in `targetDayNumber`) into `targetDayNumber` and automatically
+ * re-optimizes that day around its stops & nearby places. If the place was already scheduled
+ * on another day, removes it from the source day and re-optimizes BOTH days (respecting locked
+ * days, fixed bookings, and locked durations).
+ */
+export function addOrMovePlaceIntoDayAndOptimize(params: {
+  places: SavedPlace[];
+  members: GroupMember[];
+  config: TripConfig;
+  currentItineraries: DayItinerary[];
+  place: SavedPlace;
+  targetDayNumber: number;
+}): AddOrMovePlaceToDayResult {
+  const { places, members, config, currentItineraries, place, targetDayNumber } = params;
+  const targetDayIdx = currentItineraries.findIndex((d) => d.dayNumber === targetDayNumber);
+  if (targetDayIdx < 0) return { status: 'invalid' };
+
+  const targetDay = currentItineraries[targetDayIdx];
+  if (isDayDateLocked(config.lockedDayDates, targetDay.dateIso)) {
+    return { status: 'target_day_locked', targetDayNumber };
+  }
+
+  const alreadyInTarget = targetDay.stops.some(
+    (s) => !s.removedState && !s.anchorKind && (s.placeId === place.id || s.place.id === place.id)
+  );
+  if (alreadyInTarget) {
+    return { status: 'already_in_target_day', targetDayNumber };
+  }
+
+  // Prevent silently moving a stop that is hard-locked via `Fissa` on another date
+  const fixedOther = (config.fixedStops || []).find(
+    (fs) => fs.placeId === place.id && fs.dateIso !== targetDay.dateIso
+  );
+  if (fixedOther) {
+    const fixedDay = currentItineraries.find((d) => d.dateIso === fixedOther.dateIso);
+    return {
+      status: 'fixed_on_other_day',
+      sourceDayNumber: fixedDay?.dayNumber,
+      targetDayNumber,
+    };
+  }
+
+  const sourceDayIdx = currentItineraries.findIndex(
+    (d, idx) =>
+      idx !== targetDayIdx &&
+      d.stops.some(
+        (s) => !s.removedState && !s.anchorKind && (s.placeId === place.id || s.place.id === place.id)
+      )
+  );
+
+  if (sourceDayIdx >= 0) {
+    const sourceDay = currentItineraries[sourceDayIdx];
+    if (isDayDateLocked(config.lockedDayDates, sourceDay.dateIso)) {
+      return {
+        status: 'source_day_locked',
+        sourceDayNumber: sourceDay.dayNumber,
+        targetDayNumber,
+      };
+    }
+  }
+
+  // Ensure the added place is eligible (un-excluded) in the optimization pool
+  const cleanedConfig: TripConfig = {
+    ...config,
+    excludedPlaceIds: (config.excludedPlaceIds || []).filter((id) => id !== place.id),
+  };
+
+  const placesWithTarget = places.some((p) => p.id === place.id) ? places : [...places, place];
+
+  // Clean the place from sourceDay first so targetDay optimization sees it as free
+  let workingItins = currentItineraries.map((day, idx) => {
+    if (idx !== sourceDayIdx) return day;
+    const remaining = day.stops.filter(
+      (s) => s.anchorKind || s.removedState || (s.placeId !== place.id && s.place.id !== place.id)
+    );
+    return recalculateDayTimes({ ...day, stops: remaining }, cleanedConfig);
+  });
+
+  // Compute a neighborhood-friendly anchor blending existing stops of targetDay with the newly added place
+  const existingSights = targetDay.stops.filter((s) => !s.anchorKind && !s.removedState);
+  let anchorLat = place.lat;
+  let anchorLng = place.lng;
+  if (existingSights.length > 0) {
+    const avgLat = existingSights.reduce((sum, s) => sum + s.place.lat, 0) / existingSights.length;
+    const avgLng = existingSights.reduce((sum, s) => sum + s.place.lng, 0) / existingSights.length;
+    anchorLat = avgLat * 0.55 + place.lat * 0.45;
+    anchorLng = avgLng * 0.55 + place.lng * 0.45;
+  }
+
+  workingItins = optimizeSingleDay(
+    placesWithTarget,
+    members,
+    cleanedConfig,
+    workingItins,
+    targetDayIdx,
+    {
+      guaranteedExtraPlaces: [place],
+      overrideAnchor: {
+        lat: anchorLat,
+        lng: anchorLng,
+        zoneHint: place.title,
+      },
+    }
+  );
+
+  // Fallback: if optimizer trimmed/skipped the place (e.g. tight window or unknown hours), insert into best geographic slot
+  const targetAfter = workingItins[targetDayIdx];
+  const isNowInTarget = targetAfter.stops.some(
+    (s) => !s.removedState && !s.anchorKind && (s.placeId === place.id || s.place.id === place.id)
+  );
+  if (!isNowInTarget) {
+    const lockedDur = cleanedConfig.lockedStopDurations?.[place.id];
+    const fallbackDuration =
+      typeof lockedDur === 'number'
+        ? lockedDur
+        : getCategoryDwellTimeMinutes(place, cleanedConfig.groupPace).durationMinutes;
+    const insertedStops = insertStopIntoBestPosition(targetAfter, {
+      stopIndex: targetAfter.stops.length + 1,
+      placeId: place.id,
+      place,
+      arrivalTime: targetAfter.startTime || cleanedConfig.startTime || '09:00',
+      departureTime: targetAfter.startTime || cleanedConfig.startTime || '10:00',
+      durationMinutes: fallbackDuration,
+    });
+    workingItins = workingItins.map((d, idx) =>
+      idx === targetDayIdx ? recalculateDayTimes({ ...d, stops: insertedStops }, cleanedConfig) : d
+    );
+  }
+
+  // If moved from another day, also re-optimize the source day
+  if (sourceDayIdx >= 0) {
+    workingItins = optimizeSingleDay(
+      placesWithTarget,
+      members,
+      cleanedConfig,
+      workingItins,
+      sourceDayIdx
+    );
+  }
+
+  return {
+    status: 'ok',
+    nextItineraries: workingItins,
+    sourceDayNumber: sourceDayIdx >= 0 ? currentItineraries[sourceDayIdx].dayNumber : undefined,
+    targetDayNumber,
+    wasMoved: sourceDayIdx >= 0,
+  };
 }
 

@@ -245,14 +245,16 @@ export const GlobalTripCriteriaCard: React.FC<GlobalTripCriteriaCardProps> = ({
                 onClick={() => onSetConfirmGlobalReset(true)}
                 className="flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold text-slate-600 hover:text-rose-700 bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 rounded-xl transition-colors cursor-pointer whitespace-nowrap"
                 title={
-                  (config.fixedStops || []).length > 0
+                  (config.fixedStops || []).length > 0 ||
+                  (config.lockedDayDates || []).length > 0 ||
+                  Object.keys(config.lockedStopDurations || {}).length > 0
                     ? tx(
-                        `Ripristina tutte le opzioni globali, giornaliere e rimuove le ${(config.fixedStops || []).length} tappe prenotate/fissate (mantiene solo meta e date)`,
-                        `Reset all global and per-day options and clear ${(config.fixedStops || []).length} booked/fixed stops (keeps destination and dates)`
+                        'Ripristina opzioni globali/giornaliere, rimuove blocchi giornata, tappe fissate, durate bloccate e colonne tabella (mantiene solo meta e date)',
+                        'Reset all global/daily options, clear locked days, fixed stops, locked durations, and table columns (keeps destination and dates)'
                       )
                     : tx(
-                        'Ripristina tutte le opzioni globali e di tutti i giorni ai valori predefiniti (mantiene solo meta e date)',
-                        'Reset all global and per-day options to defaults (keeps destination and dates)'
+                        'Ripristina tutte le opzioni globali, giornaliere e colonne tabella ai valori predefiniti (mantiene solo meta e date)',
+                        'Reset all global/daily options and table columns to defaults (keeps destination and dates)'
                       )
                 }
               >
@@ -262,20 +264,16 @@ export const GlobalTripCriteriaCard: React.FC<GlobalTripCriteriaCardProps> = ({
             ) : (
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-xs flex-wrap">
                 <span className="font-semibold text-rose-900">
-                  {(config.fixedStops || []).length > 0
+                  {(config.fixedStops || []).length > 0 ||
+                  (config.lockedDayDates || []).length > 0 ||
+                  Object.keys(config.lockedStopDurations || {}).length > 0
                     ? tx(
-                        `Reset globale (rimuove anche ${(config.fixedStops || []).length} ${
-                          (config.fixedStops || []).length === 1
-                            ? 'tappa prenotata/fissata'
-                            : 'tappe prenotate/fissate'
-                        })?`,
-                        `Global reset (also clears ${(config.fixedStops || []).length} booked/fixed ${
-                          (config.fixedStops || []).length === 1 ? 'stop' : 'stops'
-                        })?`
+                        'Reset globale (rimuove anche blocchi giornata, tappe fissate, durate bloccate e colonne tabella)?',
+                        'Global reset (also clears locked days, fixed stops, locked durations & table columns)?'
                       )
                     : tx(
-                        'Reset globale (tieni meta e date)?',
-                        'Global reset (keep destination & dates)?'
+                        'Reset globale (ripristina anche colonne tabella; tieni meta e date)?',
+                        'Global reset (also resets table columns; keep destination & dates)?'
                       )}
                 </span>
                 <button

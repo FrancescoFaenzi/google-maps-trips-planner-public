@@ -4,7 +4,11 @@ import {
   getDayOpenIntervals,
   isPlacePermanentlyOrTempClosed,
 } from '../openingHours';
-import { clampFixedDuration, getFixedStopStartMinutes } from '../fixedStops';
+import {
+  clampFixedDuration,
+  getFixedStopStartMinutes,
+  snapDurationMinutes,
+} from '../fixedStops';
 import { formatMinutesClock, parseHHMMToMinutes } from '../timeUtils';
 import {
   ResolvedDayConfig,
@@ -46,7 +50,8 @@ function minutesToTime(totalMins: number): string {
 
 export function getItemDurationAndRationale(
   item: PlannedItem,
-  eff: ResolvedDayConfig
+  eff: ResolvedDayConfig,
+  lockedStopDurations?: Record<string, number>
 ): { durationMins: number; rationale: string } {
   if (item.fixedBooking) {
     const dur = clampFixedDuration(item.fixedBooking.durationMinutes);
@@ -59,14 +64,22 @@ export function getItemDurationAndRationale(
     return { durationMins: 0, rationale: 'Partenza mattutina dalla base' };
   }
   if (item.anchorKind === 'midday_break') {
-    const dur = item.customDurationMinutes ?? 60;
+    const dur = snapDurationMinutes(item.customDurationMinutes ?? 60, 240);
     return { durationMins: dur, rationale: item.customLabel || `Sosta intermedia (${dur}m)` };
   }
   if (item.anchorKind === 'evening_return') {
     return { durationMins: 0, rationale: 'Rientro definitivo serale' };
   }
+  const lockedDuration = lockedStopDurations?.[item.place.id];
+  if (typeof lockedDuration === 'number' && Number.isFinite(lockedDuration)) {
+    const dur = snapDurationMinutes(lockedDuration);
+    return {
+      durationMins: dur,
+      rationale: item.customLabel || `Durata bloccata (${dur}m)`,
+    };
+  }
   if (item.explicitSlot === 'breakfast') {
-    const durationMins = eff.groupPace === 'relaxed' ? 50 : eff.groupPace === 'packed' ? 30 : 40;
+    const durationMins = eff.groupPace === 'relaxed' ? 45 : eff.groupPace === 'packed' ? 30 : 45;
     return { durationMins, rationale: `Colazione e caffè (${durationMins}m)` };
   }
   if (item.explicitSlot === 'lunch') {
@@ -74,11 +87,11 @@ export function getItemDurationAndRationale(
     return { durationMins, rationale: `Pranzo (${durationMins}m)` };
   }
   if (item.explicitSlot === 'aperitivo') {
-    const durationMins = eff.groupPace === 'relaxed' ? 70 : eff.groupPace === 'packed' ? 45 : 55;
+    const durationMins = eff.groupPace === 'relaxed' ? 75 : eff.groupPace === 'packed' ? 45 : 60;
     return { durationMins, rationale: `Aperitivo / Wine Bar (${durationMins}m)` };
   }
   if (item.explicitSlot === 'dinner') {
-    const durationMins = eff.groupPace === 'relaxed' ? 110 : eff.groupPace === 'packed' ? 75 : 90;
+    const durationMins = eff.groupPace === 'relaxed' ? 105 : eff.groupPace === 'packed' ? 75 : 90;
     return { durationMins, rationale: `Cena (${durationMins}m)` };
   }
   const dwell = getCategoryDwellTimeMinutes(item.place, eff.groupPace);
@@ -91,8 +104,9 @@ export function simulateDayTimeline(params: {
   endMins: number;
   weekday: number;
   eff: ResolvedDayConfig;
+  lockedStopDurations?: Record<string, number>;
 }): SimulatedTimeline {
-  const { seq, startMins, endMins, weekday, eff } = params;
+  const { seq, startMins, endMins, weekday, eff, lockedStopDurations } = params;
 
   const estimateRemainingMinutesUntil = (fromIdx: number, untilExclusiveIdx: number): number => {
     let rem = 0;
@@ -104,7 +118,7 @@ export function simulateDayTimeline(params: {
         const d = calculateDistanceMeters(prevP.lat, prevP.lng, currP.lat, currP.lng);
         rem += estimateTransitDurationMinutes(d, eff.travelMode, eff.allowedTransitOptions);
       }
-      rem += getItemDurationAndRationale(seq[k], eff).durationMins;
+      rem += getItemDurationAndRationale(seq[k], eff, lockedStopDurations).durationMins;
     }
     // Include transit leg into the barrier fixed stop if stopping at a fixed barrier
     if (limit < seq.length && limit > fromIdx) {
@@ -238,7 +252,11 @@ export function simulateDayTimeline(params: {
       return;
     }
 
-    const { durationMins, rationale } = getItemDurationAndRationale(item, eff);
+    const { durationMins, rationale } = getItemDurationAndRationale(
+      item,
+      eff,
+      lockedStopDurations
+    );
 
     // Find next fixed barrier after this stop so gentle waiting never pushes into a booking
     let nextFixedIdx = -1;
@@ -336,6 +354,7 @@ export function trimAndRepairDayTimeline(params: {
   usageCount: Map<string, number>;
   todayChosenIds: Set<string>;
   mustSeeIdSet: Set<string>;
+  lockedStopDurations?: Record<string, number>;
 }): {
   workingSeq: PlannedItem[];
   sim: SimulatedTimeline;
@@ -352,10 +371,11 @@ export function trimAndRepairDayTimeline(params: {
     usageCount,
     todayChosenIds,
     mustSeeIdSet,
+    lockedStopDurations,
   } = params;
 
   const simulate = (seq: PlannedItem[]) =>
-    simulateDayTimeline({ seq, startMins, endMins, weekday, eff });
+    simulateDayTimeline({ seq, startMins, endMins, weekday, eff, lockedStopDurations });
 
   const countFixedConflicts = (stopsList: ItineraryStop[]) =>
     stopsList.reduce((acc, s) => acc + ((s.fixedConflictMinutes || 0) > 0 ? 1 : 0), 0);

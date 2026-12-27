@@ -8,6 +8,7 @@ const DATE_ISO_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
 export type FixedStopOptimizeScope = 'both' | 'target_only' | 'source_only' | 'none';
 
+export const DURATION_STEP_MINUTES = 15;
 export const MIN_FIXED_DURATION_MINUTES = 15;
 export const MAX_FIXED_DURATION_MINUTES = 480;
 
@@ -19,12 +20,53 @@ export function isValidDateIso(value?: string): boolean {
   return Boolean(value && DATE_ISO_REGEX.test(value.trim()));
 }
 
-export function clampFixedDuration(minutes: number): number {
+/**
+ * Snaps any visit duration to a valid 15-minute multiple (minimum 15 minutes).
+ */
+export function snapDurationMinutes(
+  minutes: number,
+  maxMinutes: number = MAX_FIXED_DURATION_MINUTES
+): number {
   if (!Number.isFinite(minutes)) return 60;
-  return Math.max(
+  const snapped = Math.round(minutes / DURATION_STEP_MINUTES) * DURATION_STEP_MINUTES;
+  const safeMax = Math.max(
     MIN_FIXED_DURATION_MINUTES,
-    Math.min(MAX_FIXED_DURATION_MINUTES, Math.round(minutes))
+    Math.floor(maxMinutes / DURATION_STEP_MINUTES) * DURATION_STEP_MINUTES
   );
+  return Math.max(MIN_FIXED_DURATION_MINUTES, Math.min(safeMax, snapped));
+}
+
+export function clampFixedDuration(minutes: number): number {
+  return snapDurationMinutes(minutes, MAX_FIXED_DURATION_MINUTES);
+}
+
+export function normalizeLockedDayDates(raw?: string[]): string[] {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const unique = new Set<string>();
+  for (const d of raw) {
+    if (typeof d === 'string' && isValidDateIso(d)) {
+      unique.add(d.trim());
+    }
+  }
+  return Array.from(unique).sort();
+}
+
+export function isDayDateLocked(lockedDayDates: string[] | undefined, dateIso?: string): boolean {
+  if (!dateIso || !Array.isArray(lockedDayDates) || lockedDayDates.length === 0) return false;
+  return lockedDayDates.includes(dateIso);
+}
+
+export function normalizeLockedStopDurations(
+  raw?: Record<string, number>
+): Record<string, number> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const cleaned: Record<string, number> = {};
+  for (const [placeId, mins] of Object.entries(raw)) {
+    if (typeof placeId !== 'string' || !placeId.trim()) continue;
+    if (typeof mins !== 'number' || !Number.isFinite(mins)) continue;
+    cleaned[placeId] = snapDurationMinutes(mins);
+  }
+  return cleaned;
 }
 
 export function getFixedStopStartMinutes(

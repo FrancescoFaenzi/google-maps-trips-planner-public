@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowRight, Loader2, RefreshCw } from 'lucide-react';
+import { ArrowRight, Loader2, Plus, RefreshCw } from 'lucide-react';
 import { DayItinerary, ItineraryStop } from '../../types/trip';
 import { LiveDayScheduleEntry } from '../../hooks/useLiveDayTransit';
 import {
@@ -23,6 +23,8 @@ interface ItineraryLegConnectorProps {
   liveEntry?: LiveDayScheduleEntry;
   displayArrival: string;
   isLoadingTransit: boolean;
+  isDayLocked?: boolean;
+  onInsertStopHere?: () => void;
   onRetryTransitLeg?: (stopIdx: number) => void;
 }
 
@@ -53,11 +55,29 @@ export const ItineraryLegConnector: React.FC<ItineraryLegConnectorProps> = ({
   liveEntry,
   displayArrival,
   isLoadingTransit,
+  isDayLocked = false,
+  onInsertStopHere,
   onRetryTransitLeg,
 }) => {
   const { lang, tx } = useLanguage();
   const transit = stop.transitFromPrevious;
   if (!transit) return null;
+
+  const insertButton =
+    onInsertStopHere && !isDayLocked ? (
+      <button
+        type="button"
+        onClick={onInsertStopHere}
+        className="print:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold text-slate-600 hover:text-blue-700 bg-white/95 hover:bg-blue-50 border border-dashed border-slate-300 hover:border-blue-400 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        title={tx(
+          'Inserisci una nuova tappa esattamente in questo punto della giornata',
+          'Insert a new stop right here between these two stops'
+        )}
+      >
+        <Plus className="w-3 h-3 shrink-0" />
+        <span>{tx('Inserisci qui', 'Insert here')}</span>
+      </button>
+    ) : null;
 
   const liveLegDuration = liveEntry?.legDurationMinutes ?? transit.durationMinutes ?? 0;
   const liveLegDistance = liveEntry?.legDistanceMeters ?? transit.distanceMeters ?? 0;
@@ -98,11 +118,11 @@ export const ItineraryLegConnector: React.FC<ItineraryLegConnectorProps> = ({
     const isMultiStep = timedRealSteps.length > 1;
 
     return (
-      <div className="flex items-stretch gap-3 pl-6 py-2">
-        <div className="w-0.5 min-h-7 bg-slate-200 ml-1.5 shrink-0" />
-        <div className="flex-1 min-w-0 max-w-full bg-slate-50/90 border border-slate-200/90 rounded-lg overflow-hidden">
+      <div className="flex items-stretch gap-3 pl-5 sm:pl-6 py-3">
+        <div className="w-0.5 min-h-8 bg-slate-300 ml-2 shrink-0 rounded-full" />
+        <div className="flex-1 min-w-0 max-w-full bg-slate-200/55 border border-slate-300/80 rounded-xl overflow-hidden">
           {isMultiStep && (
-            <div className="px-3 py-1.5 bg-slate-100/75 border-b border-slate-200/70 flex items-center justify-between gap-2 text-[11px] text-slate-600">
+            <div className="px-3 py-1.5 bg-slate-200/70 border-b border-slate-300/70 flex items-center justify-between gap-2 text-[11px] text-slate-700 flex-wrap">
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="font-semibold text-slate-700">
                   {tx(
@@ -134,14 +154,17 @@ export const ItineraryLegConnector: React.FC<ItineraryLegConnectorProps> = ({
                   </>
                 )}
               </div>
-              <div className="font-mono font-semibold text-slate-800 tabular-nums whitespace-nowrap shrink-0">
-                {formatDuration(liveLegDuration)}
-                <span className="text-slate-300 mx-1.5" aria-hidden="true">
-                  ·
-                </span>
-                <span className="text-slate-600 font-normal">
-                  {formatDistance(liveLegDistance)}
-                </span>
+              <div className="flex items-center gap-2 shrink-0 ml-auto">
+                <div className="font-mono font-semibold text-slate-800 tabular-nums whitespace-nowrap">
+                  {formatDuration(liveLegDuration)}
+                  <span className="text-slate-400 mx-1.5" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="text-slate-600 font-normal">
+                    {formatDistance(liveLegDistance)}
+                  </span>
+                </div>
+                {insertButton}
               </div>
             </div>
           )}
@@ -278,6 +301,7 @@ export const ItineraryLegConnector: React.FC<ItineraryLegConnectorProps> = ({
                         </a>
                       </>
                     )}
+                    {!isMultiStep && insertButton}
                   </div>
                 </div>
               );
@@ -302,9 +326,9 @@ export const ItineraryLegConnector: React.FC<ItineraryLegConnectorProps> = ({
       : localizeTransitModeLabel(transit.modeLabel, lang);
 
   return (
-    <div className="flex items-stretch gap-3 pl-6 py-2">
-      <div className="w-0.5 min-h-7 bg-slate-200 ml-1.5 shrink-0" />
-      <div className="flex-1 min-w-0 max-w-full bg-slate-50/90 border border-slate-200/90 rounded-lg px-3 py-2 flex flex-wrap xl:flex-nowrap items-center justify-between gap-x-3 gap-y-1 text-xs text-slate-700 leading-snug">
+    <div className="flex items-stretch gap-3 pl-5 sm:pl-6 py-3">
+      <div className="w-0.5 min-h-8 bg-slate-300 ml-2 shrink-0 rounded-full" />
+      <div className="flex-1 min-w-0 max-w-full bg-slate-200/55 border border-slate-300/80 rounded-xl px-3 py-2 flex flex-wrap xl:flex-nowrap items-center justify-between gap-x-3 gap-y-1.5 text-xs text-slate-700 leading-snug">
         <div className="flex items-center flex-wrap gap-x-2 gap-y-1 min-w-0">
           <TransitModeBadge visualMode={visualMode} size="sm" title={modeDisplayLabel} />
 
@@ -362,12 +386,15 @@ export const ItineraryLegConnector: React.FC<ItineraryLegConnectorProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums whitespace-nowrap shrink-0 ml-auto">
-          <span className="font-semibold text-slate-900">{formatDuration(liveLegDuration)}</span>
-          <span className="text-slate-300" aria-hidden="true">
-            ·
-          </span>
-          <span className="text-slate-600">{formatDistance(liveLegDistance)}</span>
+        <div className="flex items-center gap-2 shrink-0 ml-auto">
+          <div className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums whitespace-nowrap">
+            <span className="font-semibold text-slate-900">{formatDuration(liveLegDuration)}</span>
+            <span className="text-slate-400" aria-hidden="true">
+              ·
+            </span>
+            <span className="text-slate-600">{formatDistance(liveLegDistance)}</span>
+          </div>
+          {insertButton}
         </div>
       </div>
     </div>

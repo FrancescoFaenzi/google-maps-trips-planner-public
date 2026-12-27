@@ -1,5 +1,5 @@
 import React from 'react';
-import { Lock, Minus, Plus, RotateCcw, Sliders, Sparkles } from 'lucide-react';
+import { Lock, Minus, Plus, RotateCcw, Sliders, Sparkles, Unlock } from 'lucide-react';
 import { DailyPaceConfig, DayItinerary, DayOverrideConfig, TripConfig } from '../../types/trip';
 import {
   PACE_PRESETS,
@@ -20,6 +20,8 @@ interface DayOverridePanelProps {
   dayPresetId: string;
   dayFeedback: string | null;
   fixedStopsCountForDay?: number;
+  isDayLocked?: boolean;
+  onToggleLockDay?: (dateIso: string) => void;
   onResetDayOverride: (dateIso: string) => void;
   onOptimizeActiveDay: () => void;
   onUpdateDayOverride: (dateIso: string, patch: Partial<DayOverrideConfig>) => void;
@@ -36,6 +38,8 @@ export const DayOverridePanel: React.FC<DayOverridePanelProps> = ({
   dayPresetId,
   dayFeedback,
   fixedStopsCountForDay = 0,
+  isDayLocked = false,
+  onToggleLockDay,
   onResetDayOverride,
   onOptimizeActiveDay,
   onUpdateDayOverride,
@@ -75,8 +79,9 @@ export const DayOverridePanel: React.FC<DayOverridePanelProps> = ({
                 </span>
                 <button
                   type="button"
+                  disabled={isDayLocked}
                   onClick={() => onResetDayOverride(activeDay.dateIso)}
-                  className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                   title={
                     fixedStopsCountForDay > 0
                       ? tx(
@@ -110,12 +115,20 @@ export const DayOverridePanel: React.FC<DayOverridePanelProps> = ({
         <div className="flex items-center gap-2 flex-wrap shrink-0">
           <button
             type="button"
+            disabled={isDayLocked}
             onClick={onOptimizeActiveDay}
-            className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-2xs transition-colors cursor-pointer"
-            title={tx(
-              'Ottimizza o genera una nuova variante SOLO per questo giorno mantenendo invariati tutti gli altri',
-              'Optimize or generate a new variant ONLY for this day while keeping all other days unchanged'
-            )}
+            className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-2xs transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            title={
+              isDayLocked
+                ? tx(
+                    'Giornata bloccata: sbloccala prima di ri-ottimizzare',
+                    'Day is locked: unlock it before re-optimizing'
+                  )
+                : tx(
+                    'Ottimizza o genera una nuova variante SOLO per questo giorno mantenendo invariati tutti gli altri',
+                    'Optimize or generate a new variant ONLY for this day while keeping all other days unchanged'
+                  )
+            }
           >
             <Sparkles className="w-3.5 h-3.5 text-amber-300" />
             <span>
@@ -127,6 +140,30 @@ export const DayOverridePanel: React.FC<DayOverridePanelProps> = ({
           </button>
         </div>
       </div>
+
+      {isDayLocked && (
+        <div className="mt-3 px-3.5 py-2.5 rounded-xl bg-slate-900 text-white text-xs flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <Lock className="w-4 h-4 text-amber-300 shrink-0" />
+            <span className="leading-snug">
+              {tx(
+                'Giornata bloccata: tutte le ottimizzazioni (globali e giornaliere) e le modifiche manuali sono disattivate finché non la sblocchi.',
+                'Day locked: all optimizations (global and daily) and manual edits are disabled until you unlock it.'
+              )}
+            </span>
+          </div>
+          {onToggleLockDay && (
+            <button
+              type="button"
+              onClick={() => onToggleLockDay(activeDay.dateIso)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-slate-900 hover:bg-slate-100 font-bold text-xs transition-colors cursor-pointer shrink-0"
+            >
+              <Unlock className="w-3.5 h-3.5" />
+              <span>{tx('Sblocca giornata', 'Unlock day')}</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {fixedStopsCountForDay > 0 && (
         <div className="mt-3 px-3 py-2 rounded-lg bg-indigo-50/70 border border-indigo-200 text-xs text-indigo-950 flex items-start gap-2">
@@ -152,6 +189,10 @@ export const DayOverridePanel: React.FC<DayOverridePanelProps> = ({
         </div>
       )}
 
+      <div
+        className={isDayLocked ? 'pointer-events-none opacity-55 select-none' : undefined}
+        aria-disabled={isDayLocked || undefined}
+      >
       {/* Per-Day Time Window */}
       <div className="mt-4">
         <TimeWindowControl
@@ -430,6 +471,7 @@ export const DayOverridePanel: React.FC<DayOverridePanelProps> = ({
             )}
           </label>
         ))}
+      </div>
       </div>
     </div>
   );

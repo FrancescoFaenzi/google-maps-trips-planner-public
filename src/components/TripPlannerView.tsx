@@ -51,6 +51,7 @@ import {
   getFixedStopsForDate,
   getOutOfRangeFixedStops,
   hydrateFixedStopPlace,
+  isDayDateLocked,
 } from '../utils/fixedStops';
 import { AnchorLocationPickerModal } from './AnchorLocationPickerModal';
 import { AnchorSlotTarget } from './DailyAnchorsPanel';
@@ -70,6 +71,7 @@ import { getDayUnverifiedHypotheses } from '../utils/stopAlternatives';
 import { searchItineraryStops } from '../utils/mapAndItineraryHelpers';
 import {
   formatLocalizedDayLabel,
+  localizeCategoryLabel,
   localizeMustSeeWarningReason,
   localizeOpeningSummary,
   useLanguage,
@@ -132,6 +134,8 @@ interface TripPlannerViewProps {
   ) => void;
   onRequestPickAnchorOnMap: (request: AnchorPickRequest) => void;
   onOptimizeSingleDay: (dayIndex: number) => void;
+  onToggleLockDay: (dateIso: string) => void;
+  onToggleLockStopDuration: (placeId: string, durationMinutes: number) => void;
   onVerifyOpeningHours: () => void;
   onVerifyBookingPlaces: (places: SavedPlace[], forceRefresh?: boolean) => void;
   onSetManualBookingStatus: (
@@ -163,7 +167,7 @@ interface TripPlannerViewProps {
     newPlace: SavedPlace
   ) => void;
   onRestoreReplacedStop: (dayNumber: number, stopIndex: number) => void;
-  onAddStopToDay: (dayNumber: number, place: SavedPlace) => void;
+  onAddStopToDay: (dayNumber: number, place: SavedPlace, insertAtArrayIndex?: number) => void;
   onAddHypothesisToDay: (
     dayNumber: number,
     place: SavedPlace,
@@ -205,6 +209,8 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
   onApplyAnchorLocation,
   onRequestPickAnchorOnMap,
   onOptimizeSingleDay,
+  onToggleLockDay,
+  onToggleLockStopDuration,
   onVerifyOpeningHours,
   onVerifyBookingPlaces,
   onSetManualBookingStatus,
@@ -262,6 +268,12 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
   );
   const [showAddPickerForDay, setShowAddPickerForDay] = useState<number | null>(null);
   const [addPickerSearch, setAddPickerSearch] = useState<string>('');
+  const [insertAtSlot, setInsertAtSlot] = useState<{
+    dayNumber: number;
+    arrayIndex: number;
+    beforeTitle: string;
+  } | null>(null);
+  const [insertSlotSearch, setInsertSlotSearch] = useState<string>('');
   const [optimizeFeedback, showOptimizeFeedback] = useTransientMessage<string>(null);
   const [dayFeedback, showDayFeedback] = useTransientMessage<string>(null);
   const [confirmGlobalReset, setConfirmGlobalReset] = useState<boolean>(false);
@@ -466,10 +478,16 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
     [config.fixedStops, activeDay]
   );
 
+  const isActiveDayLocked = Boolean(
+    activeDay && isDayDateLocked(config.lockedDayDates, activeDay.dateIso)
+  );
+
   useEffect(() => {
     setOpenRemoveMenuIdx(null);
     setOpenMoveDayMenuIdx(null);
     setAlternativeModalState(null);
+    setInsertAtSlot(null);
+    setInsertSlotSearch('');
     setDraggingStop(null);
     setDropTargetStop(null);
     setDropTargetDayNumber(null);
@@ -690,8 +708,8 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
   );
 
   const unassignedPlaces = useMemo(() => {
-    if (showAddPickerForDay === null) return [];
-    const query = addPickerSearch.trim().toLowerCase();
+    if (showAddPickerForDay === null && insertAtSlot === null) return [];
+    const query = (insertAtSlot ? insertSlotSearch : addPickerSearch).trim().toLowerCase();
     return savedPlaces
       .filter(
         (p) =>
@@ -705,7 +723,7 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
         (p) => !query || `${p.title} ${p.address}`.toLowerCase().includes(query)
       )
       .slice(0, 60);
-  }, [showAddPickerForDay, savedPlaces, assignedPlaceIds, addPickerSearch]);
+  }, [showAddPickerForDay, insertAtSlot, savedPlaces, assignedPlaceIds, addPickerSearch, insertSlotSearch]);
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
@@ -1133,8 +1151,10 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
               <div className="flex-1 flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
                 {itineraries.map((day, idx) => {
                   const isSelected = selectedDayIndex === idx;
+                  const isThisDayLocked = isDayDateLocked(config.lockedDayDates, day.dateIso);
                   const canDropHere = Boolean(
-                    draggingStop &&
+                    !isThisDayLocked &&
+                      draggingStop &&
                       draggingStop.canMoveAcrossDays &&
                       day.dayNumber !== draggingStop.dayNumber
                   );
@@ -1173,6 +1193,8 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
                           ? 'bg-blue-50/70 text-blue-900 border-2 border-dashed border-blue-400 hover:bg-blue-100/80'
                           : isSelected
                           ? 'bg-slate-900 text-white shadow-sm'
+                          : isThisDayLocked
+                          ? 'bg-slate-100 text-slate-700 border border-slate-300 hover:bg-slate-200/70'
                           : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
                       }`}
                     >
@@ -1190,6 +1212,18 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
                       <span className="text-xs font-normal opacity-70 tabular-nums">
                         · {countSightseeingStops(day.stops)}
                       </span>
+                      {isThisDayLocked && (
+                        <span
+                          className={`inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                            isSelected
+                              ? 'bg-white/20 text-amber-200'
+                              : 'bg-slate-200 text-slate-800 border border-slate-300'
+                          }`}
+                          title={tx('Giornata bloccata', 'Locked day')}
+                        >
+                          <Lock className="w-2.5 h-2.5" />
+                        </span>
+                      )}
                       {(() => {
                         const dayFixedCount = getFixedStopsForDate(
                           config.fixedStops,
@@ -1298,6 +1332,8 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
               activeDayTargetStart={activeDayTargetStart}
               activeDayTargetEnd={activeDayTargetEnd}
               bookingProgress={bookingProgress}
+              isDayLocked={isActiveDayLocked}
+              onToggleLockDay={onToggleLockDay}
               onRequestSaveDay={onRequestSaveDay}
               onVerifyBookingPlaces={onVerifyBookingPlaces}
             />
@@ -1315,6 +1351,8 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
               dayPresetId={dayPresetId}
               dayFeedback={dayFeedback}
               fixedStopsCountForDay={activeDayFixedCount}
+              isDayLocked={isActiveDayLocked}
+              onToggleLockDay={onToggleLockDay}
               onResetDayOverride={onResetDayOverride}
               onOptimizeActiveDay={handleOptimizeActiveDay}
               onUpdateDayOverride={onUpdateDayOverride}
@@ -1379,7 +1417,12 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
                           id="forced-move-modal-title"
                           className="text-sm font-bold text-amber-950 leading-snug"
                         >
-                          {isCrossDayMove
+                          {pendingManualMove.kind === 'insert_at'
+                            ? tx(
+                                'Inserimento manuale fuori orario di apertura',
+                                'Manual insertion falls outside opening hours'
+                              )
+                            : isCrossDayMove
                             ? tx(
                                 `Spostamento al Giorno ${destDayNumber} fuori orario`,
                                 `Move to Day ${destDayNumber} falls outside opening hours`
@@ -1485,7 +1528,9 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
                         className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 transition-colors cursor-pointer shadow-2xs whitespace-nowrap"
                       >
                         <span>
-                          {isCrossDayMove && jumpAfterForcedMove
+                          {pendingManualMove.kind === 'insert_at'
+                            ? tx('Forza inserimento', 'Force insert')
+                            : isCrossDayMove && jumpAfterForcedMove
                             ? tx(`Forza e vai al G${destDayNumber}`, `Force & go to D${destDayNumber}`)
                             : tx('Forza spostamento', 'Force move')}
                         </span>
@@ -1501,7 +1546,7 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
           })()}
 
           {activeDay && (
-            <div className="space-y-4 mb-8">
+            <div className="bg-slate-100/80 border border-slate-200/90 rounded-2xl p-3.5 sm:p-5 space-y-1.5 mb-8">
               {(() => {
                 const stopDisplayNumbers = computeDayStopDisplayNumbers(activeDay.stops);
                 const movableIndices = activeDay.stops
@@ -1520,14 +1565,24 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
                 return activeDay.stops.map((stop, stopIdx) => {
                   const isRemoved = Boolean(stop.removedState);
                   const isFixedStop = Boolean(stop.fixedBooking);
+                  const isDurationLocked = Boolean(
+                    !stop.anchorKind &&
+                      !isFixedStop &&
+                      config.lockedStopDurations?.[stop.placeId] !== undefined
+                  );
                   const displaySightNumber = stopDisplayNumbers[stopIdx] || 0;
                   const isMovable =
+                    !isActiveDayLocked &&
                     !isRemoved &&
                     !isFixedStop &&
                     stop.anchorKind !== 'morning_start' &&
                     stop.anchorKind !== 'evening_return';
                   const canMoveAcrossDays =
-                    !isRemoved && !isFixedStop && !stop.anchorKind && itineraries.length > 1;
+                    !isActiveDayLocked &&
+                    !isRemoved &&
+                    !isFixedStop &&
+                    !stop.anchorKind &&
+                    itineraries.length > 1;
                   const canMoveUp =
                     isMovable && minMovableIdx >= 0 && stopIdx > minMovableIdx;
                   const canMoveDown =
@@ -1539,6 +1594,10 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
                     dropTargetStop?.stopIdx === stopIdx ? dropTargetStop.position : null;
                   const masterPlace =
                     allPlaces.find((p) => p.id === stop.place.id) || stop.place;
+                  const canInsertBefore =
+                    !isActiveDayLocked &&
+                    !isRemoved &&
+                    stop.anchorKind !== 'morning_start';
 
                   return (
                     <StopTimelineCard
@@ -1552,6 +1611,9 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
                       canMoveDown={canMoveDown}
                       isMovable={isMovable}
                       canMoveAcrossDays={canMoveAcrossDays}
+                      isDayLocked={isActiveDayLocked}
+                      isDurationLocked={isDurationLocked}
+                      lockedDayDates={config.lockedDayDates}
                       isDraggingThisCard={isDraggingThisCard}
                       isHighlighted={highlightedPlaceId === stop.place.id}
                       dropIndicator={dropIndicator}
@@ -1596,6 +1658,19 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
                       onRestoreReplacedStop={onRestoreReplacedStop}
                       onRemoveHypothesisStop={onRemoveHypothesisStop}
                       onAdjustDuration={onAdjustDuration}
+                      onToggleLockDuration={onToggleLockStopDuration}
+                      onInsertStopBefore={
+                        canInsertBefore
+                          ? () => {
+                              setInsertSlotSearch('');
+                              setInsertAtSlot({
+                                dayNumber: activeDay.dayNumber,
+                                arrayIndex: stopIdx,
+                                beforeTitle: stop.place.title,
+                              });
+                            }
+                          : undefined
+                      }
                       onQuickLockStop={onQuickLockStop}
                       onOpenFixedStopModal={onOpenFixedStopModal}
                       onUnlockFixedStop={onUnlockFixedStop}
@@ -1612,6 +1687,7 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
 
               <DayAdditionsPanel
                 activeDay={activeDay}
+                isDayLocked={isActiveDayLocked}
                 showAddPickerForDay={showAddPickerForDay}
                 addPickerSearch={addPickerSearch}
                 unassignedPlaces={unassignedPlaces}
@@ -1621,7 +1697,7 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
                 overlapTargetByPlaceId={overlapTargetByPlaceId}
                 onSetShowAddPickerForDay={setShowAddPickerForDay}
                 onSetAddPickerSearch={setAddPickerSearch}
-                onAddStopToDay={onAddStopToDay}
+                onAddStopToDay={(dayNum, place) => onAddStopToDay(dayNum, place)}
                 onToggleHypothesesBox={() => setShowHypothesesBox((prev) => !prev)}
                 onSelectOverlapTarget={(placeId, stopIndex) =>
                   setOverlapTargetByPlaceId((prev) => ({
@@ -1754,6 +1830,104 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
             />
           );
         })()}
+
+      {/* Between-Stops Insert Picker Modal */}
+      {insertAtSlot && activeDay && insertAtSlot.dayNumber === activeDay.dayNumber && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-[2px] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="insert-between-modal-title"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              setInsertAtSlot(null);
+              setInsertSlotSearch('');
+            }
+          }}
+        >
+          <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-blue-700 mb-0.5">
+                  {tx(`Giorno ${activeDay.dayNumber}`, `Day ${activeDay.dayNumber}`)}
+                </div>
+                <h3
+                  id="insert-between-modal-title"
+                  className="text-sm font-bold text-slate-900 leading-snug"
+                >
+                  {tx(
+                    `Inserisci tappa prima di «${insertAtSlot.beforeTitle}»`,
+                    `Insert stop before "${insertAtSlot.beforeTitle}"`
+                  )}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setInsertAtSlot(null);
+                  setInsertSlotSearch('');
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+                aria-label={tx('Chiudi', 'Close')}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={insertSlotSearch}
+                  onChange={(e) => setInsertSlotSearch(e.target.value)}
+                  placeholder={tx(
+                    'Cerca tra i tuoi luoghi salvati per nome o indirizzo...',
+                    'Search your saved places by name or address...'
+                  )}
+                  className="w-full h-9 pl-8 pr-3 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-blue-500"
+                />
+              </div>
+
+              {unassignedPlaces.length === 0 ? (
+                <p className="text-xs text-slate-500 py-4 text-center">
+                  {tx(
+                    'Nessun altro luogo salvato disponibile da inserire in questa area.',
+                    'No other saved places available to insert in this area.'
+                  )}
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
+                  {unassignedPlaces.map((p) => (
+                    <button
+                      key={`insert-slot-${p.id}`}
+                      type="button"
+                      onClick={() => {
+                        const targetSlot = insertAtSlot;
+                        setInsertAtSlot(null);
+                        setInsertSlotSearch('');
+                        onAddStopToDay(targetSlot.dayNumber, p, targetSlot.arrayIndex);
+                      }}
+                      className="text-left p-2.5 bg-white border border-slate-200 hover:border-blue-500 hover:bg-blue-50/40 rounded-lg text-xs cursor-pointer flex items-center justify-between gap-2 transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-semibold text-slate-900 block truncate">
+                          {p.title}
+                        </span>
+                        <span className="text-[11px] text-slate-500 block truncate">
+                          {localizeCategoryLabel(p.category, lang)}
+                        </span>
+                      </div>
+                      <Plus className="w-4 h-4 text-blue-600 shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

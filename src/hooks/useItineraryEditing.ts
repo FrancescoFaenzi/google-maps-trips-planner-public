@@ -21,19 +21,23 @@ import {
   clampFixedDuration,
   detectFixedStopOverlap,
   getFixedStopEndTime,
+  isDayDateLocked,
+  snapDurationMinutes,
   upsertFixedStop,
 } from '../utils/fixedStops';
 import { addMinutesFromClock } from '../utils/timeUtils';
 import { AppLanguage, localizeOpeningSummary } from '../i18n/LanguageContext';
 
 export interface PendingManualMove {
-  kind: 'reorder' | 'move_to_day';
+  kind: 'reorder' | 'move_to_day' | 'insert_at';
   sourceDayNumber: number;
   stopIndex: number;
   placeId: string;
   placeTitle: string;
   targetStopIndex?: number;
   targetDayNumber?: number;
+  insertPlace?: SavedPlace;
+  insertAtArrayIndex?: number;
   targetArrivalTime?: string;
   targetDepartureTime?: string;
   violation: ClosedStopViolation;
@@ -88,6 +92,24 @@ export function useItineraryEditing({
     setPendingManualMove(null);
   }, []);
 
+  const guardLockedDay = useCallback(
+    (day: DayItinerary | undefined): boolean => {
+      if (!day) return false;
+      if (isDayDateLocked(tripConfigRef.current.lockedDayDates, day.dateIso)) {
+        showQuickToast(
+          tx(
+            `Il Giorno ${day.dayNumber} è bloccato. Sbloccalo prima di modificare le tappe.`,
+            `Day ${day.dayNumber} is locked. Unlock it before editing stops.`
+          ),
+          'error'
+        );
+        return true;
+      }
+      return false;
+    },
+    [tripConfigRef, showQuickToast, tx]
+  );
+
   const handleReorderStop = useCallback(
     (
       dayNumber: number,
@@ -96,7 +118,7 @@ export function useItineraryEditing({
       forceOverride = false
     ) => {
       const sourceDay = itineraries.find((d) => d.dayNumber === dayNumber);
-      if (!sourceDay) return;
+      if (!sourceDay || guardLockedDay(sourceDay)) return;
 
       const fromIdx = fromStopIndex - 1;
       const toIdx = toStopIndex - 1;
@@ -152,13 +174,13 @@ export function useItineraryEditing({
         );
       }
     },
-    [itineraries, tripConfigRef, tx, showQuickToast, updateItinerariesPersist]
+    [itineraries, tripConfigRef, tx, showQuickToast, updateItinerariesPersist, guardLockedDay]
   );
 
   const handleMoveStop = useCallback(
     (dayNumber: number, stopIndex: number, direction: 'up' | 'down') => {
       const sourceDay = itineraries.find((d) => d.dayNumber === dayNumber);
-      if (!sourceDay) return;
+      if (!sourceDay || guardLockedDay(sourceDay)) return;
 
       const arr = sourceDay.stops;
       const i = stopIndex - 1;
@@ -180,7 +202,7 @@ export function useItineraryEditing({
 
       handleReorderStop(dayNumber, stopIndex, target + 1, false);
     },
-    [itineraries, handleReorderStop]
+    [itineraries, handleReorderStop, guardLockedDay]
   );
 
   const handleMoveStopToDay = useCallback(
@@ -191,8 +213,10 @@ export function useItineraryEditing({
       forceOverride = false
     ) => {
       const sourceDay = itineraries.find((d) => d.dayNumber === sourceDayNumber);
+      const targetDay = itineraries.find((d) => d.dayNumber === targetDayNumber);
       const targetStop = sourceDay?.stops[stopIndex - 1];
-      if (!sourceDay || !targetStop || targetStop.removedState || targetStop.anchorKind || targetStop.fixedBooking) return;
+      if (!sourceDay || !targetDay || !targetStop || targetStop.removedState || targetStop.anchorKind || targetStop.fixedBooking) return;
+      if (guardLockedDay(sourceDay) || guardLockedDay(targetDay)) return;
 
       const existingExcluded = tripConfigRef.current.excludedPlaceIds || [];
       let activeCfg = tripConfigRef.current;
@@ -262,41 +286,15 @@ export function useItineraryEditing({
             )
       );
     },
-    [itineraries, tripConfigRef, setTripConfig, updateItinerariesPersist, showQuickToast, tx]
+    [itineraries, tripConfigRef, setTripConfig, updateItinerariesPersist, showQuickToast, tx, guardLockedDay]
   );
-
-  const confirmPendingManualMove = useCallback(() => {
-    if (!pendingManualMove) return;
-    if (
-      pendingManualMove.kind === 'reorder' &&
-      typeof pendingManualMove.targetStopIndex === 'number'
-    ) {
-      handleReorderStop(
-        pendingManualMove.sourceDayNumber,
-        pendingManualMove.stopIndex,
-        pendingManualMove.targetStopIndex,
-        true
-      );
-      return;
-    }
-    if (
-      pendingManualMove.kind === 'move_to_day' &&
-      typeof pendingManualMove.targetDayNumber === 'number'
-    ) {
-      handleMoveStopToDay(
-        pendingManualMove.sourceDayNumber,
-        pendingManualMove.stopIndex,
-        pendingManualMove.targetDayNumber,
-        true
-      );
-    }
-  }, [pendingManualMove, handleReorderStop, handleMoveStopToDay]);
 
   const handleRemoveStopFromTrip = useCallback(
     (dayNumber: number, stopIndex: number) => {
       const sourceDay = itineraries.find((d) => d.dayNumber === dayNumber);
       const target = sourceDay?.stops[stopIndex - 1];
       if (!sourceDay || !target || target.removedState || target.anchorKind || target.fixedBooking) return;
+      if (guardLockedDay(sourceDay)) return;
 
       const existingExcluded = tripConfigRef.current.excludedPlaceIds || [];
       const nextExcluded = existingExcluded.includes(target.placeId)
@@ -336,7 +334,7 @@ export function useItineraryEditing({
         )
       );
     },
-    [itineraries, tripConfigRef, setTripConfig, updateItinerariesPersist, showQuickToast, tx]
+    [itineraries, tripConfigRef, setTripConfig, updateItinerariesPersist, showQuickToast, tx, guardLockedDay]
   );
 
   const handleMoveStopToAnotherDay = useCallback(
@@ -345,6 +343,7 @@ export function useItineraryEditing({
       const sourceDay = sourceDayIndex >= 0 ? itineraries[sourceDayIndex] : undefined;
       const target = sourceDay?.stops[stopIndex - 1];
       if (!sourceDay || !target || target.removedState || target.anchorKind || target.fixedBooking) return;
+      if (guardLockedDay(sourceDay)) return;
 
       const best = findBestAlternativeDayForStop(
         target.place,
@@ -427,7 +426,7 @@ export function useItineraryEditing({
         )
       );
     },
-    [itineraries, tripConfigRef, setTripConfig, updateItinerariesPersist, showQuickToast, tx]
+    [itineraries, tripConfigRef, setTripConfig, updateItinerariesPersist, showQuickToast, tx, guardLockedDay]
   );
 
   const handleCancelMiddayBreakInDay = useCallback(
@@ -437,6 +436,7 @@ export function useItineraryEditing({
       if (!sourceDay || !target || target.removedState || target.anchorKind !== 'midday_break') {
         return;
       }
+      if (guardLockedDay(sourceDay)) return;
 
       const eff = resolveEffectiveDayConfig(tripConfigRef.current, sourceDay.dateIso);
       const prevOv = tripConfigRef.current.dayOverrides?.[sourceDay.dateIso] || {};
@@ -506,7 +506,7 @@ export function useItineraryEditing({
         )
       );
     },
-    [itineraries, tripConfigRef, setTripConfig, updateItinerariesPersist, showQuickToast, tx]
+    [itineraries, tripConfigRef, setTripConfig, updateItinerariesPersist, showQuickToast, tx, guardLockedDay]
   );
 
   const handleRestoreStop = useCallback(
@@ -514,6 +514,7 @@ export function useItineraryEditing({
       const sourceDay = itineraries.find((d) => d.dayNumber === dayNumber);
       const target = sourceDay?.stops[stopIndex - 1];
       if (!sourceDay || !target || !target.removedState) return;
+      if (guardLockedDay(sourceDay)) return;
 
       const { reason, targetDayNumber, targetDayDateIso, originalDurationMinutes } =
         target.removedState;
@@ -651,7 +652,7 @@ export function useItineraryEditing({
         );
       }
     },
-    [itineraries, tripConfigRef, setTripConfig, updateItinerariesPersist, showQuickToast, lang, tx]
+    [itineraries, tripConfigRef, setTripConfig, updateItinerariesPersist, showQuickToast, lang, tx, guardLockedDay]
   );
 
   const handleReplaceStopInDay = useCallback(
@@ -664,6 +665,7 @@ export function useItineraryEditing({
       const sourceDay = itineraries.find((d) => d.dayNumber === dayNumber);
       const target = sourceDay?.stops[stopIndex - 1];
       if (!sourceDay || !target || target.removedState || target.anchorKind || target.fixedBooking) return false;
+      if (guardLockedDay(sourceDay)) return false;
 
       const nowIso = new Date().toISOString();
       const originalSnapshot = target.replacedOriginal || {
@@ -676,8 +678,14 @@ export function useItineraryEditing({
       };
 
       const nextDuration = target.mealSlot
-        ? target.durationMinutes
-        : newPlace.suggestedDurationMinutes || target.durationMinutes || 60;
+        ? snapDurationMinutes(target.durationMinutes, 300)
+        : snapDurationMinutes(
+            tripConfigRef.current.lockedStopDurations?.[newPlace.id] ??
+              newPlace.suggestedDurationMinutes ??
+              target.durationMinutes ??
+              60,
+            300
+          );
 
       const candidateStops = sourceDay.stops.map((s, idx) => {
         if (idx !== stopIndex - 1) return s;
@@ -737,7 +745,7 @@ export function useItineraryEditing({
       );
       return true;
     },
-    [itineraries, tripConfigRef, setTripConfig, updateItinerariesPersist, showQuickToast, lang, tx]
+    [itineraries, tripConfigRef, setTripConfig, updateItinerariesPersist, showQuickToast, lang, tx, guardLockedDay]
   );
 
   // R3-MAL-4 & R3-PRF-1: Validate opening hours via handleReplaceStopInDay BEFORE persisting
@@ -788,6 +796,7 @@ export function useItineraryEditing({
       const sourceDay = itineraries.find((d) => d.dayNumber === dayNumber);
       const target = sourceDay?.stops[stopIndex - 1];
       if (!sourceDay || !target || !target.replacedOriginal) return;
+      if (guardLockedDay(sourceDay)) return;
 
       const orig = target.replacedOriginal;
       const candidateStops = sourceDay.stops.map((s, idx) => {
@@ -835,47 +844,90 @@ export function useItineraryEditing({
         )
       );
     },
-    [itineraries, tripConfigRef, updateItinerariesPersist, showQuickToast, lang, tx]
+    [itineraries, tripConfigRef, updateItinerariesPersist, showQuickToast, lang, tx, guardLockedDay]
   );
 
   const handleAddStopToDay = useCallback(
-    (dayNumber: number, place: SavedPlace) => {
+    (
+      dayNumber: number,
+      place: SavedPlace,
+      insertAtArrayIndex?: number,
+      forceOverride = false
+    ) => {
       const sourceDay = itineraries.find((d) => d.dayNumber === dayNumber);
-      if (!sourceDay) return;
+      if (!sourceDay || guardLockedDay(sourceDay)) return;
+
+      const alreadyInDay = sourceDay.stops.some(
+        (s) => !s.removedState && !s.anchorKind && (s.placeId === place.id || s.place.id === place.id)
+      );
+      if (alreadyInDay) {
+        showQuickToast(
+          tx(
+            `«${place.title}» è già presente nel Giorno ${dayNumber}.`,
+            `"${place.title}" is already in Day ${dayNumber}.`
+          )
+        );
+        return;
+      }
+
+      const lockedDur = tripConfigRef.current.lockedStopDurations?.[place.id];
+      const baseDur = snapDurationMinutes(lockedDur ?? place.suggestedDurationMinutes ?? 60, 300);
 
       const newStop = {
         stopIndex: sourceDay.stops.length + 1,
         placeId: place.id,
         place,
         arrivalTime: '14:00',
-        departureTime: '15:00',
-        durationMinutes: place.suggestedDurationMinutes || 60,
+        departureTime: addMinutesFromClock('14:00', baseDur).hhmm,
+        durationMinutes: baseDur,
       };
       const arr = [...sourceDay.stops];
+      let morningIdx = -1;
       let eveningIdx = -1;
-      for (let idx = arr.length - 1; idx >= 0; idx--) {
+      for (let idx = 0; idx < arr.length; idx++) {
+        if (arr[idx].anchorKind === 'morning_start' && !arr[idx].removedState) {
+          morningIdx = idx;
+        }
         if (arr[idx].anchorKind === 'evening_return' && !arr[idx].removedState) {
           eveningIdx = idx;
-          break;
         }
       }
-      if (eveningIdx >= 0) {
-        arr.splice(eveningIdx, 0, newStop);
-      } else {
-        arr.push(newStop);
-      }
 
-      const violation = findFirstClosedStopInSequence(sourceDay, arr, tripConfigRef.current);
-      if (violation) {
-        const localizedSummary = localizeOpeningSummary(violation.summary, lang) || violation.summary;
-        showQuickToast(
-          tx(
-            `Inserimento bloccato: «${violation.placeTitle}» andrebbe fuori orario (${violation.arrivalTime}–${violation.departureTime}, ${localizedSummary}).`,
-            `Insertion blocked: "${violation.placeTitle}" would fall outside opening hours (${violation.arrivalTime}–${violation.departureTime}, ${localizedSummary}).`
-          ),
-          'error'
-        );
-        return;
+      const minAllowedIdx = morningIdx >= 0 ? morningIdx + 1 : 0;
+      const maxAllowedIdx = eveningIdx >= 0 ? eveningIdx : arr.length;
+
+      let chosenInsertIdx = maxAllowedIdx;
+      if (typeof insertAtArrayIndex === 'number' && Number.isFinite(insertAtArrayIndex)) {
+        chosenInsertIdx = Math.max(minAllowedIdx, Math.min(maxAllowedIdx, Math.round(insertAtArrayIndex)));
+      }
+      arr.splice(chosenInsertIdx, 0, newStop);
+
+      if (!forceOverride) {
+        const violation = findFirstClosedStopInSequence(sourceDay, arr, tripConfigRef.current);
+        if (violation) {
+          const previewDay = recalculateDayTimes(
+            { ...sourceDay, stops: arr },
+            tripConfigRef.current
+          );
+          const previewStop = previewDay.stops.find(
+            (s) => !s.removedState && !s.anchorKind && s.placeId === place.id
+          );
+          setPendingManualMove({
+            kind: 'insert_at',
+            sourceDayNumber: dayNumber,
+            stopIndex: chosenInsertIdx + 1,
+            placeId: place.id,
+            placeTitle: place.title,
+            targetDayNumber: dayNumber,
+            insertPlace: place,
+            insertAtArrayIndex: chosenInsertIdx,
+            targetArrivalTime: previewStop?.arrivalTime,
+            targetDepartureTime: previewStop?.departureTime,
+            violation,
+            violationDayNumber: dayNumber,
+          });
+          return;
+        }
       }
 
       const existingExcluded = tripConfigRef.current.excludedPlaceIds || [];
@@ -890,21 +942,72 @@ export function useItineraryEditing({
         void dbSet(DB_KEYS.TRIP_CONFIG, activeCfg);
       }
 
+      setPendingManualMove(null);
       updateItinerariesPersist(
         itineraries.map((day) =>
           day.dayNumber === dayNumber ? recalculateDayTimes({ ...day, stops: arr }, activeCfg) : day
         )
       );
+      showQuickToast(
+        forceOverride
+          ? tx(
+              `«${place.title}» inserita nel Giorno ${dayNumber} (fuori orario confermato).`,
+              `"${place.title}" inserted into Day ${dayNumber} (out-of-hours override confirmed).`
+            )
+          : tx(
+              `«${place.title}» inserita nel Giorno ${dayNumber}.`,
+              `"${place.title}" inserted into Day ${dayNumber}.`
+            )
+      );
     },
-    [itineraries, tripConfigRef, setTripConfig, updateItinerariesPersist, showQuickToast, lang, tx]
+    [itineraries, tripConfigRef, setTripConfig, updateItinerariesPersist, showQuickToast, tx, guardLockedDay]
   );
+
+  const confirmPendingManualMove = useCallback(() => {
+    if (!pendingManualMove) return;
+    if (
+      pendingManualMove.kind === 'reorder' &&
+      typeof pendingManualMove.targetStopIndex === 'number'
+    ) {
+      handleReorderStop(
+        pendingManualMove.sourceDayNumber,
+        pendingManualMove.stopIndex,
+        pendingManualMove.targetStopIndex,
+        true
+      );
+      return;
+    }
+    if (
+      pendingManualMove.kind === 'move_to_day' &&
+      typeof pendingManualMove.targetDayNumber === 'number'
+    ) {
+      handleMoveStopToDay(
+        pendingManualMove.sourceDayNumber,
+        pendingManualMove.stopIndex,
+        pendingManualMove.targetDayNumber,
+        true
+      );
+      return;
+    }
+    if (
+      pendingManualMove.kind === 'insert_at' &&
+      pendingManualMove.insertPlace
+    ) {
+      handleAddStopToDay(
+        pendingManualMove.sourceDayNumber,
+        pendingManualMove.insertPlace,
+        pendingManualMove.insertAtArrayIndex,
+        true
+      );
+    }
+  }, [pendingManualMove, handleReorderStop, handleMoveStopToDay, handleAddStopToDay]);
 
   const handleAddHypothesisToDay = useCallback(
     (dayNumber: number, place: SavedPlace, overlapWithStopIndex?: number) => {
       const sourceDay = itineraries.find((d) => d.dayNumber === dayNumber);
-      if (!sourceDay) return;
+      if (!sourceDay || guardLockedDay(sourceDay)) return;
 
-      const dur = place.suggestedDurationMinutes || 60;
+      const dur = snapDurationMinutes(place.suggestedDurationMinutes || 60, 300);
       const arr = [...sourceDay.stops];
 
       if (overlapWithStopIndex !== undefined) {
@@ -987,14 +1090,14 @@ export function useItineraryEditing({
         )
       );
     },
-    [itineraries, tripConfigRef, updateItinerariesPersist, showQuickToast, tx]
+    [itineraries, tripConfigRef, updateItinerariesPersist, showQuickToast, tx, guardLockedDay]
   );
 
   const handleRemoveHypothesisStop = useCallback(
     (dayNumber: number, stopIndex: number) => {
       const sourceDay = itineraries.find((d) => d.dayNumber === dayNumber);
       const target = sourceDay?.stops[stopIndex - 1];
-      if (!sourceDay || !target) return;
+      if (!sourceDay || !target || guardLockedDay(sourceDay)) return;
 
       const remaining = sourceDay.stops.filter((_, idx) => idx !== stopIndex - 1);
       updateItinerariesPersist(
@@ -1011,18 +1114,33 @@ export function useItineraryEditing({
         )
       );
     },
-    [itineraries, tripConfigRef, updateItinerariesPersist, showQuickToast, tx]
+    [itineraries, tripConfigRef, updateItinerariesPersist, showQuickToast, tx, guardLockedDay]
   );
 
   const handleAdjustDuration = useCallback(
     (dayNumber: number, stopIndex: number, deltaMinutes: number) => {
       const sourceDay = itineraries.find((d) => d.dayNumber === dayNumber);
-      if (!sourceDay) return;
+      if (!sourceDay || guardLockedDay(sourceDay)) return;
       const targetStop = sourceDay.stops[stopIndex - 1];
       if (!targetStop || targetStop.removedState) return;
 
       let activeCfg = tripConfigRef.current;
       let syncedFixedBooking = targetStop.fixedBooking;
+
+      if (
+        !targetStop.anchorKind &&
+        !syncedFixedBooking &&
+        activeCfg.lockedStopDurations?.[targetStop.placeId] !== undefined
+      ) {
+        showQuickToast(
+          tx(
+            'La durata di questa tappa è bloccata. Sbloccala prima di modificarla.',
+            'This stop duration is locked. Unlock it before changing it.'
+          ),
+          'error'
+        );
+        return;
+      }
 
       if (syncedFixedBooking) {
         const nextDur = clampFixedDuration(targetStop.durationMinutes + deltaMinutes);
@@ -1059,7 +1177,7 @@ export function useItineraryEditing({
       const arr = sourceDay.stops.map((s, idx) => {
         if (idx !== stopIndex - 1) return s;
         if (s.anchorKind === 'midday_break') {
-          const nextDur = Math.max(15, Math.min(240, s.durationMinutes + deltaMinutes));
+          const nextDur = snapDurationMinutes(s.durationMinutes + deltaMinutes, 240);
           syncedMidday = { dateIso: sourceDay.dateIso, durationMinutes: nextDur };
           return { ...s, durationMinutes: nextDur };
         }
@@ -1072,7 +1190,7 @@ export function useItineraryEditing({
         }
         return {
           ...s,
-          durationMinutes: Math.max(15, Math.min(300, s.durationMinutes + deltaMinutes)),
+          durationMinutes: snapDurationMinutes(s.durationMinutes + deltaMinutes, 300),
         };
       });
 
@@ -1128,7 +1246,7 @@ export function useItineraryEditing({
         void dbSet(DB_KEYS.TRIP_CONFIG, nextCfg);
       }
     },
-    [itineraries, tripConfigRef, setTripConfig, updateItinerariesPersist, showQuickToast, lang, tx]
+    [itineraries, tripConfigRef, setTripConfig, updateItinerariesPersist, showQuickToast, lang, tx, guardLockedDay]
   );
 
   return {

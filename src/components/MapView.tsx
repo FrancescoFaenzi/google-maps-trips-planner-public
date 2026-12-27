@@ -167,7 +167,9 @@ interface MapViewProps {
   };
   onJumpToItineraryStop: (dayNumber: number, placeId: string) => void;
   fixedStops?: FixedStopBooking[];
+  lockedDayDates?: string[];
   onOpenFixedStopModal?: (place: SavedPlace) => void;
+  onAddOrMovePlaceToDay?: (place: SavedPlace, targetDayNumber: number) => boolean;
   globalBaseLocation?: AnchorLocation | null;
   onSetPlaceAsGlobalBase?: (place: SavedPlace) => void;
 }
@@ -200,7 +202,9 @@ export const MapView: React.FC<MapViewProps> = ({
   onOptimizeForMustSee,
   onJumpToItineraryStop,
   fixedStops = [],
+  lockedDayDates = [],
   onOpenFixedStopModal,
+  onAddOrMovePlaceToDay,
   globalBaseLocation,
   onSetPlaceAsGlobalBase,
 }) => {
@@ -469,7 +473,7 @@ export const MapView: React.FC<MapViewProps> = ({
   );
 
   const handleConfirmAddDraftPlace = useCallback(
-    (form: { title: string; listId: string; role: PlaceRole }) => {
+    (form: { title: string; listId: string; role: PlaceRole; addToDayNumber?: number }) => {
       if (!draftNewPlace) return;
       const targetList = lists.find((l) => l.id === form.listId);
       const listId = targetList?.id || form.listId || 'list-manual-map';
@@ -517,10 +521,13 @@ export const MapView: React.FC<MapViewProps> = ({
       };
 
       const saved = onAddPlaceFromMap(newPlace);
+      if (typeof form.addToDayNumber === 'number' && onAddOrMovePlaceToDay) {
+        onAddOrMovePlaceToDay(saved, form.addToDayNumber);
+      }
       setDraftNewPlace(null);
       onSelectPlace(saved);
     },
-    [draftNewPlace, lists, onAddPlaceFromMap, onSelectPlace, tx]
+    [draftNewPlace, lists, onAddPlaceFromMap, onAddOrMovePlaceToDay, onSelectPlace, tx]
   );
 
   const [computeAllDaysNonce, setComputeAllDaysNonce] = useState<number>(0);
@@ -1520,6 +1527,9 @@ export const MapView: React.FC<MapViewProps> = ({
             }}
             itineraryStopDict={itineraryStopDict}
             allDaysItineraryDict={allDaysItineraryDict}
+            itineraries={itineraries}
+            activeDayFilter={activeDayFilter}
+            lockedDayDates={lockedDayDates}
             lists={lists}
             members={members}
             onChangePlaceRole={onChangePlaceRole}
@@ -1527,6 +1537,7 @@ export const MapView: React.FC<MapViewProps> = ({
             onJumpToItineraryStop={onJumpToItineraryStop}
             fixedStops={fixedStops}
             onOpenFixedStopModal={onOpenFixedStopModal}
+            onAddOrMovePlaceToDay={onAddOrMovePlaceToDay}
             globalBaseLocation={globalBaseLocation}
             onSetPlaceAsGlobalBase={onSetPlaceAsGlobalBase}
             inlineMustSeeState={inlineMustSeeState}

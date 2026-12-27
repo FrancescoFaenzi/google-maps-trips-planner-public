@@ -305,6 +305,10 @@ export interface TripConfig {
   excludedPlaceIds?: string[];
   /** User-confirmed / booked stops locked to an exact calendar date, start time, and duration */
   fixedStops?: FixedStopBooking[];
+  /** Real calendar dates (YYYY-MM-DD) whose entire itinerary day is locked against optimizations and manual edits */
+  lockedDayDates?: string[];
+  /** Per-place locked visit duration in minutes (multiples of 15, >= 15) preserved across optimizations */
+  lockedStopDurations?: Record<string, number>;
   dayOverrides?: Record<string, DayOverrideConfig>; // keyed by dateIso (YYYY-MM-DD)
 }
 
