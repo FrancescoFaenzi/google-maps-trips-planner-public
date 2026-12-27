@@ -68,14 +68,16 @@ export const ItineraryLegConnector: React.FC<ItineraryLegConnectorProps> = ({
       <button
         type="button"
         onClick={onInsertStopHere}
-        className="print:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold text-slate-600 hover:text-blue-700 bg-white/95 hover:bg-blue-50 border border-dashed border-slate-300 hover:border-blue-400 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        className="print:hidden inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-semibold text-slate-700 hover:text-blue-700 bg-white hover:bg-blue-50 border border-dashed border-slate-300 hover:border-blue-400 transition-colors cursor-pointer whitespace-nowrap shrink-0"
         title={tx(
-          'Inserisci una nuova tappa esattamente in questo punto della giornata',
-          'Insert a new stop right here between these two stops'
+          'Scegli uno dei tuoi luoghi salvati da inserire come tappa intermedia tra queste due tappe',
+          'Pick one of your saved places to insert as an intermediate stop between these two stops'
         )}
       >
-        <Plus className="w-3 h-3 shrink-0" />
-        <span>{tx('Inserisci qui', 'Insert here')}</span>
+        <Plus className="w-3 h-3 shrink-0 text-blue-600" />
+        <span>
+          {tx('Inserisci una tappa tra queste due', 'Insert a stop between these two')}
+        </span>
       </button>
     ) : null;
 

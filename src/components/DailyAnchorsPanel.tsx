@@ -1,7 +1,5 @@
 import React, { useState } from 'react';
 import {
-  ChevronDown,
-  ChevronUp,
   Clock,
   Coffee,
   Flag,
@@ -44,9 +42,7 @@ export const DailyAnchorsPanel: React.FC<DailyAnchorsPanelProps> = ({
   onResetDayAnchors,
 }) => {
   const { lang, tx } = useLanguage();
-  const [isExpanded, setIsExpanded] = useState<boolean>(
-    scope === 'global' || resolved.hasDayAnchorOverride
-  );
+  const [isExpanded, setIsExpanded] = useState<boolean>(scope === 'global');
 
   const cur: DailyAnchorsConfig = rawConfig || {};
 
@@ -204,47 +200,70 @@ export const DailyAnchorsPanel: React.FC<DailyAnchorsPanelProps> = ({
         })();
 
   return (
-    <div className="mt-4 pt-4 border-t border-slate-100">
-      {/* Header Strip */}
+    <div className="mt-3.5 pt-3.5 border-t border-slate-200/75">
+      {/* Header Strip with Prominent +/- Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => setIsExpanded((v) => !v)}
-          className="flex items-center gap-2 text-left cursor-pointer group min-w-0"
+          aria-expanded={isExpanded}
+          className="flex items-center gap-2.5 text-left cursor-pointer group min-w-0 flex-1"
         >
-          <Home className="w-3.5 h-3.5 text-slate-700 shrink-0" />
-          <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">
-            {scope === 'global'
-              ? tx(
-                  'Base del Soggiorno, Sosta & Rientro (Globale · ereditato dai giorni)',
-                  'Stay Base, Midday Break & Return (Global · inherited by days)'
-                )
-              : tx(
-                  `Partenza, Sosta & Rientro — Giorno ${dayNumber}`,
-                  `Start, Break & Return — Day ${dayNumber}`
-                )}
+          <span
+            aria-hidden="true"
+            className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 transition-colors shadow-2xs ${
+              isExpanded
+                ? 'bg-slate-900 text-white border-slate-900 group-hover:bg-slate-800'
+                : 'bg-white text-slate-800 border-slate-300 group-hover:border-blue-500 group-hover:text-blue-700 group-hover:bg-blue-50/70'
+            }`}
+            title={isExpanded ? tx('Chiudi sezione', 'Collapse section') : tx('Apri sezione', 'Expand section')}
+          >
+            {isExpanded ? (
+              <Minus className="w-4 h-4 stroke-[2.5]" />
+            ) : (
+              <Plus className="w-4 h-4 stroke-[2.5]" />
+            )}
           </span>
-          {scope === 'day' && resolved.hasDayAnchorOverride && (
-            <span className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
-              {tx('Personalizzato', 'Customized')}
-            </span>
-          )}
-          <span className="text-slate-400 group-hover:text-slate-700">
-            {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          </span>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <Home className="w-3.5 h-3.5 text-slate-700 shrink-0" />
+              <span className="text-xs font-bold text-slate-800 group-hover:text-slate-950 transition-colors">
+                {scope === 'global'
+                  ? tx(
+                      'Base del Soggiorno, Sosta & Rientro (Globale · ereditato dai giorni)',
+                      'Stay Base, Midday Break & Return (Global · inherited by days)'
+                    )
+                  : tx(
+                      `Partenza, Sosta & Rientro — Giorno ${dayNumber}`,
+                      `Start, Break & Return — Day ${dayNumber}`
+                    )}
+              </span>
+              {scope === 'day' && (
+                <span
+                  className={`text-[11px] font-semibold ${
+                    resolved.hasDayAnchorOverride ? 'text-amber-800 font-bold' : 'text-blue-700'
+                  }`}
+                >
+                  ·{' '}
+                  {resolved.hasDayAnchorOverride
+                    ? tx('Personalizzato', 'Customized')
+                    : tx('Ereditato dal Globale', 'Inherited from Global')}
+                </span>
+              )}
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-600 leading-snug truncate">
+              {summaryText}
+            </div>
+          </div>
         </button>
 
-        <div className="flex items-center gap-2">
-          {!isExpanded && (
-            <span className="text-[11px] text-slate-500 truncate max-w-md hidden sm:inline">
-              {summaryText}
-            </span>
-          )}
-          {scope === 'day' && resolved.hasDayAnchorOverride && onResetDayAnchors && (
+        {scope === 'day' && resolved.hasDayAnchorOverride && onResetDayAnchors && (
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onResetDayAnchors}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-600 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-600 cursor-pointer whitespace-nowrap"
               title={tx(
                 'Ripristina solo i punti base di questo giorno ai valori globali',
                 'Reset only this day’s base anchors to global settings'
@@ -253,13 +272,9 @@ export const DailyAnchorsPanel: React.FC<DailyAnchorsPanelProps> = ({
               <RotateCcw className="w-3 h-3" />
               <span>{tx('Eredita base globale', 'Inherit global base')}</span>
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
-
-      {!isExpanded && (
-        <div className="mt-1.5 text-[11px] text-slate-500 sm:hidden truncate">{summaryText}</div>
-      )}
 
       {isExpanded && (
         <div className="mt-3 space-y-3">

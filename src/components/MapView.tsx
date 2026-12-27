@@ -15,6 +15,7 @@ import {
   Sunrise,
   Layers,
   MapPinPlus,
+  X,
 } from 'lucide-react';
 import {
   AnchorLocation,
@@ -68,6 +69,7 @@ import {
   LassoDrawMode,
   MapAnchorPickController,
   MapCameraController,
+  MapFocusPathRequest,
   MapFocusPlaceRequest,
   MapLassoController,
   MapPoiAndAddPlaceController,
@@ -77,6 +79,7 @@ import {
   computeToolbarClearedFocusCenter,
   getPlaceMarkerStyle,
   getRouteModeBadgeMeta,
+  getSegmentLegId,
 } from './map/MapControllers';
 import { MapTopToolbar, PickedAnchorDraft } from './map/MapTopToolbar';
 import {
@@ -258,6 +261,31 @@ export const MapView: React.FC<MapViewProps> = ({
   // Click-on-Map Anchor Picker draft state
   const [pickedAnchorDraft, setPickedAnchorDraft] = useState<PickedAnchorDraft | null>(null);
   const [selectedAnchorPin, setSelectedAnchorPin] = useState<GroupedAnchorPin | null>(null);
+
+  // Left-click highlight & auto-center state (popups are strictly triggered by right-click)
+  const [highlightedLegKey, setHighlightedLegKey] = useState<string | null>(null);
+  const [highlightedPinId, setHighlightedPinId] = useState<string | null>(null);
+  const [highlightedPoiPoint, setHighlightedPoiPoint] = useState<{
+    lat: number;
+    lng: number;
+  } | null>(null);
+  const [focusPathRequest, setFocusPathRequest] = useState<MapFocusPathRequest | null>(null);
+  const lastItemRightClickAtRef = useRef<number>(0);
+
+  const markItemRightClick = useCallback(() => {
+    lastItemRightClickAtRef.current = performance.now();
+  }, []);
+
+  const shouldIgnoreMapRightClick = useCallback(() => {
+    return performance.now() - lastItemRightClickAtRef.current < 220;
+  }, []);
+
+  const clearHighlights = useCallback(() => {
+    setHighlightedLegKey(null);
+    setHighlightedPinId(null);
+    setHighlightedPoiPoint(null);
+  }, []);
+
   const anchorLookupGuardRef = useRef(createAsyncRequestGuard());
   const addPlaceLookupGuardRef = useRef(createAsyncRequestGuard());
 
@@ -284,18 +312,40 @@ export const MapView: React.FC<MapViewProps> = ({
       setDraftNewPlace(null);
       setSelectedSegmentState(null);
       setSelectedAnchorPin(null);
+      clearHighlights();
       onSelectPlace(null);
     } else {
       setPickedAnchorDraft(null);
     }
-  }, [anchorPickRequest, onSelectPlace]);
+  }, [anchorPickRequest, onSelectPlace, clearHighlights]);
 
-  // Dismiss any open POI draft popup if user switches into lasso drawing
+  // Dismiss any open POI draft popup or highlight if user switches into lasso drawing
   useEffect(() => {
     if (lassoMode !== 'off') {
       setDraftNewPlace(null);
+      clearHighlights();
     }
-  }, [lassoMode]);
+  }, [lassoMode, clearHighlights]);
+
+  // Clear active leg/pin highlights when switching day filter or saved-only view
+  useEffect(() => {
+    clearHighlights();
+  }, [activeDayFilter, onlyUnvisitedSavedMode, clearHighlights]);
+
+  // Press Escape to clear active map highlight and close open popups
+  useEffect(() => {
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return;
+      if (lassoMode !== 'off' || anchorPickRequest) return;
+      clearHighlights();
+      setSelectedSegmentState(null);
+      setSelectedAnchorPin(null);
+      setDraftNewPlace(null);
+      onSelectPlace(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [lassoMode, anchorPickRequest, clearHighlights, onSelectPlace]);
 
   const handleMapClickForAnchor = useCallback(
     async (pt: { lat: number; lng: number }) => {
@@ -1083,10 +1133,144 @@ export const MapView: React.FC<MapViewProps> = ({
     [onOptimizeForMustSee]
   );
 
+  const highlightLegByKey = useCallback(
+    (legKey: string, fallbackPoints?: Array<{ lat: number; lng: number }>) => {
+      const matched = visibleRouteSegments.filter((s) => getSegmentLegId(s) === legKey);
+      const pts: Array<{ lat: number; lng: number }> = [];
+      matched.forEach((s) => {
+        s.path.forEach((pt) => pts.push(pt));
+      });
+      if (fallbackPoints && fallbackPoints.length > 0) {
+        fallbackPoints.forEach((pt) => pts.push(pt));
+      }
+
+      setHighlightedLegKey(legKey);
+      setHighlightedPinId(null);
+      setHighlightedPoiPoint(null);
+      setSelectedSegmentState(null);
+      setSelectedAnchorPin(null);
+      setDraftNewPlace(null);
+      onSelectPlace(null);
+
+      if (pts.length > 0) {
+        setFocusPathRequest({ points: pts, nonce: Date.now() });
+      }
+    },
+    [visibleRouteSegments, onSelectPlace]
+  );
+
+  const highlightIncomingLegForStop = useCallback(
+    (dayNumber: number, placeId: string, placeLat: number, placeLng: number) => {
+      const day = itineraries.find((d) => d.dayNumber === dayNumber);
+      if (day) {
+        const activeStops = day.stops.filter((s) => isStopIncludedInRoute(s));
+        const idx = activeStops.findIndex(
+          (s) => !s.anchorKind && s.place.id === placeId
+        );
+        if (idx > 0) {
+          const from = activeStops[idx - 1];
+          const to = activeStops[idx];
+          const exactKey = buildLegCacheKey(from, to, day);
+          const hasExact = visibleRouteSegments.some((s) => getSegmentLegId(s) === exactKey);
+          const fallbackMatch = !hasExact
+            ? visibleRouteSegments.find(
+                (s) =>
+                  s.dayNumber === dayNumber &&
+                  s.fromTitle === from.place.title &&
+                  s.toTitle === to.place.title
+              )
+            : null;
+          const resolvedKey = fallbackMatch ? getSegmentLegId(fallbackMatch) : exactKey;
+          highlightLegByKey(resolvedKey, [
+            { lat: from.place.lat, lng: from.place.lng },
+            { lat: to.place.lat, lng: to.place.lng },
+          ]);
+          return;
+        }
+      }
+
+      // First stop with no incoming leg: highlight stop pin & center camera
+      setHighlightedLegKey(null);
+      setHighlightedPoiPoint(null);
+      setHighlightedPinId(placeId);
+      setSelectedSegmentState(null);
+      setSelectedAnchorPin(null);
+      setDraftNewPlace(null);
+      onSelectPlace(null);
+      setFocusPathRequest({ points: [{ lat: placeLat, lng: placeLng }], nonce: Date.now() });
+    },
+    [itineraries, visibleRouteSegments, highlightLegByKey, onSelectPlace]
+  );
+
+  const highlightIncomingLegForAnchor = useCallback(
+    (pin: GroupedAnchorPin) => {
+      const candidateRoles = pin.roles.filter(
+        (r) =>
+          (r.kind === 'evening_return' || r.kind === 'midday_break') &&
+          (activeDayFilter === 'all' || r.dayNumber === activeDayFilter)
+      );
+      for (const role of candidateRoles) {
+        const day = itineraries.find((d) => d.dayNumber === role.dayNumber);
+        if (!day) continue;
+        const activeStops = day.stops.filter((s) => isStopIncludedInRoute(s));
+        const idx = activeStops.findIndex(
+          (s) => s.anchorKind === role.kind && areCloseCoords(s.place, pin, 45)
+        );
+        if (idx > 0) {
+          const from = activeStops[idx - 1];
+          const to = activeStops[idx];
+          const exactKey = buildLegCacheKey(from, to, day);
+          const hasExact = visibleRouteSegments.some((s) => getSegmentLegId(s) === exactKey);
+          const fallbackMatch = !hasExact
+            ? visibleRouteSegments.find(
+                (s) =>
+                  s.dayNumber === day.dayNumber &&
+                  s.fromTitle === from.place.title &&
+                  s.toTitle === to.place.title
+              )
+            : null;
+          const resolvedKey = fallbackMatch ? getSegmentLegId(fallbackMatch) : exactKey;
+          highlightLegByKey(resolvedKey, [
+            { lat: from.place.lat, lng: from.place.lng },
+            { lat: to.place.lat, lng: to.place.lng },
+          ]);
+          return;
+        }
+      }
+
+      setHighlightedLegKey(null);
+      setHighlightedPoiPoint(null);
+      setHighlightedPinId(pin.id);
+      setSelectedSegmentState(null);
+      setSelectedAnchorPin(null);
+      setDraftNewPlace(null);
+      onSelectPlace(null);
+      setFocusPathRequest({ points: [{ lat: pin.lat, lng: pin.lng }], nonce: Date.now() });
+    },
+    [itineraries, activeDayFilter, visibleRouteSegments, highlightLegByKey, onSelectPlace]
+  );
+
+  const highlightSavedPin = useCallback(
+    (place: SavedPlace) => {
+      setHighlightedLegKey(null);
+      setHighlightedPoiPoint(null);
+      setHighlightedPinId(place.id);
+      setSelectedSegmentState(null);
+      setSelectedAnchorPin(null);
+      setDraftNewPlace(null);
+      onSelectPlace(null);
+      setFocusPathRequest({ points: [{ lat: place.lat, lng: place.lng }], nonce: Date.now() });
+    },
+    [onSelectPlace]
+  );
+
   return (
     <div className="w-full h-[calc(100vh-148px)] min-h-[560px] flex flex-col bg-slate-100 overflow-hidden">
       {/* Main Full-Width Google Map Container */}
-      <div className="relative flex-1 w-full min-h-0">
+      <div
+        className="relative flex-1 w-full min-h-0"
+        onContextMenu={(e) => e.preventDefault()}
+      >
         <MapTopToolbar
           areaPlacesCount={areaPlaces.length}
           pinsInCurrentViewport={pinsInCurrentViewport}
@@ -1140,6 +1324,7 @@ export const MapView: React.FC<MapViewProps> = ({
             savedCamera={savedCamera}
             selectedPlace={selectedPlace}
             focusPlaceRequest={focusPlaceRequest}
+            focusPathRequest={focusPathRequest}
             onCameraUpdate={handleCameraUpdate}
           />
           <MapZoomActions onZoomToCluster={registerZoomHandler} />
@@ -1154,7 +1339,25 @@ export const MapView: React.FC<MapViewProps> = ({
           <MapPoiAndAddPlaceController
             showMapsPois={showMapsPois}
             blockedByOtherTool={Boolean(anchorPickRequest) || lassoMode !== 'off'}
+            shouldIgnoreRightClick={shouldIgnoreMapRightClick}
             onPickPlaceFromMap={(payload) => void handlePickNewPlaceFromMap(payload)}
+            onHighlightPoiPoint={(pt) => {
+              setHighlightedLegKey(null);
+              setHighlightedPinId(null);
+              setHighlightedPoiPoint(pt);
+              setSelectedSegmentState(null);
+              setSelectedAnchorPin(null);
+              setDraftNewPlace(null);
+              onSelectPlace(null);
+              setFocusPathRequest({ points: [pt], nonce: Date.now() });
+            }}
+            onLeftClickEmptyMap={() => {
+              clearHighlights();
+              setSelectedSegmentState(null);
+              setSelectedAnchorPin(null);
+              setDraftNewPlace(null);
+              onSelectPlace(null);
+            }}
           />
           <MapLassoController
             drawMode={anchorPickRequest ? 'off' : lassoMode}
@@ -1169,8 +1372,13 @@ export const MapView: React.FC<MapViewProps> = ({
           />
           <RealRoutePolylinesOverlay
             segments={visibleRouteSegments}
+            highlightedLegKey={highlightedLegKey}
             disableClicks={lassoMode !== 'off' || Boolean(anchorPickRequest)}
-            onSelectSegment={(seg, clickPos) => {
+            onHighlightSegmentLeg={(seg) => {
+              highlightLegByKey(getSegmentLegId(seg), seg.path);
+            }}
+            onOpenSegmentPopup={(seg, clickPos) => {
+              markItemRightClick();
               onSelectPlace(null);
               setSelectedAnchorPin(null);
               setDraftNewPlace(null);
@@ -1199,6 +1407,28 @@ export const MapView: React.FC<MapViewProps> = ({
             >
               <div className="w-8 h-8 rounded-full bg-emerald-600 text-white flex items-center justify-center shadow-lg border-2 border-white">
                 <MapPinPlus className="w-4 h-4" />
+              </div>
+            </AdvancedMarker>
+          )}
+
+          {/* Subtle visual highlight ring when user left-clicks a native Google Maps POI */}
+          {highlightedPoiPoint && !draftNewPlace && (
+            <AdvancedMarker position={highlightedPoiPoint} zIndex={82}>
+              <div
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (lassoMode !== 'off' || anchorPickRequest) return;
+                  markItemRightClick();
+                  void handlePickNewPlaceFromMap(highlightedPoiPoint);
+                }}
+                className="w-9 h-9 rounded-full border-[3px] border-blue-600 bg-blue-500/20 shadow-[0_0_0_4px_rgba(37,99,235,0.25)] flex items-center justify-center cursor-pointer"
+                title={tx(
+                  'POI evidenziato · Tasto destro per aprire le opzioni',
+                  'Highlighted POI · Right-click to open options'
+                )}
+              >
+                <span className="w-2.5 h-2.5 rounded-full bg-blue-600 border border-white" />
               </div>
             </AdvancedMarker>
           )}
@@ -1235,36 +1465,68 @@ export const MapView: React.FC<MapViewProps> = ({
                 )
               : undefined;
 
+            const segLegKey = getSegmentLegId(seg);
+            const isSegHighlighted = Boolean(highlightedLegKey && highlightedLegKey === segLegKey);
+            const isSegDimmed = Boolean(highlightedLegKey && !isSegHighlighted);
+
             const tooltipLabel = `${vehicleLabels?.displayLabel || meta.label}${
               shortCode ? ` · ${tx('Linea', 'Line')} ${shortCode}` : ''
             } · ${seg.durationMinutes} min${
               seg.departureTime && seg.arrivalTime
                 ? ` (${seg.departureTime}→${seg.arrivalTime})`
                 : ''
-            }${seg.departureStop && seg.arrivalStop ? ` · ${seg.departureStop} → ${seg.arrivalStop}` : ''}`;
+            }${seg.departureStop && seg.arrivalStop ? ` · ${seg.departureStop} → ${seg.arrivalStop}` : ''} · ${tx(
+              'Clic sx: evidenzia tratta · Clic dx: dettagli',
+              'Left-click: highlight leg · Right-click: details'
+            )}`;
 
             return (
               <AdvancedMarker
                 key={`badge-${seg.id}`}
                 position={seg.midpoint}
-                zIndex={seg.visualMode === 'walk' ? 36 : shortCode ? 48 : 40}
+                zIndex={
+                  isSegHighlighted
+                    ? 74
+                    : seg.visualMode === 'walk'
+                    ? 36
+                    : shortCode
+                    ? 48
+                    : 40
+                }
                 onClick={() => {
-                  if (lassoMode !== 'off') return;
-                  onSelectPlace(null);
-                  setSelectedAnchorPin(null);
-                  setDraftNewPlace(null);
-                  setSelectedSegmentState({ segment: seg, position: seg.midpoint });
+                  if (lassoMode !== 'off' || anchorPickRequest) return;
+                  highlightLegByKey(segLegKey, seg.path);
                 }}
               >
-                <TransitModeBadge
-                  visualMode={seg.visualMode}
-                  lineCode={shortCode}
-                  badgeLineColor={seg.badgeLineColor}
-                  badgeTextColor={seg.badgeTextColor}
-                  size="map"
-                  title={tooltipLabel}
-                  className="cursor-pointer hover:scale-110 transition-transform"
-                />
+                <div
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (lassoMode !== 'off' || anchorPickRequest) return;
+                    markItemRightClick();
+                    onSelectPlace(null);
+                    setSelectedAnchorPin(null);
+                    setDraftNewPlace(null);
+                    setSelectedSegmentState({ segment: seg, position: seg.midpoint });
+                  }}
+                  className={`transition-all ${
+                    isSegHighlighted
+                      ? 'scale-115 ring-2 ring-blue-600 ring-offset-1 rounded-full'
+                      : isSegDimmed
+                      ? 'opacity-40'
+                      : ''
+                  }`}
+                >
+                  <TransitModeBadge
+                    visualMode={seg.visualMode}
+                    lineCode={shortCode}
+                    badgeLineColor={seg.badgeLineColor}
+                    badgeTextColor={seg.badgeTextColor}
+                    size="map"
+                    title={tooltipLabel}
+                    className="cursor-pointer hover:scale-110 transition-transform"
+                  />
+                </div>
               </AdvancedMarker>
             );
           })}
@@ -1306,8 +1568,11 @@ export const MapView: React.FC<MapViewProps> = ({
             const style = getPlaceMarkerStyle(p);
             const isMultiList = (p.listIds?.length || 1) > 1;
             const voteStatus = getPlaceVoteStatus(p, members);
+            const isPinHighlighted = selectedPlaceId === p.id || highlightedPinId === p.id;
             const voteRingClass =
-              voteStatus === 'must_see'
+              isPinHighlighted
+                ? 'ring-[3.5px] ring-blue-600 ring-offset-2 ring-offset-white'
+                : voteStatus === 'must_see'
                 ? 'ring-[3.5px] ring-emerald-500 ring-offset-2 ring-offset-white'
                 : voteStatus === 'skip'
                 ? 'ring-[3.5px] ring-rose-500 ring-offset-2 ring-offset-white opacity-75'
@@ -1320,15 +1585,12 @@ export const MapView: React.FC<MapViewProps> = ({
                 key={p.id}
                 position={{ lat: p.lat, lng: p.lng }}
                 onClick={() => {
-                  if (lassoMode !== 'off') return;
-                  setSelectedSegmentState(null);
-                  setSelectedAnchorPin(null);
-                  setDraftNewPlace(null);
-                  onSelectPlace(p);
+                  if (lassoMode !== 'off' || anchorPickRequest) return;
+                  highlightSavedPin(p);
                 }}
                 zIndex={
-                  (selectedPlaceId === p.id
-                    ? 60
+                  (isPinHighlighted
+                    ? 64
                     : voteStatus === 'must_see'
                     ? 38
                     : p.role === 'lodging'
@@ -1339,12 +1601,22 @@ export const MapView: React.FC<MapViewProps> = ({
                 }
               >
                 <div
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (lassoMode !== 'off' || anchorPickRequest) return;
+                    markItemRightClick();
+                    setSelectedSegmentState(null);
+                    setSelectedAnchorPin(null);
+                    setDraftNewPlace(null);
+                    onSelectPlace(p);
+                  }}
                   className={`${
                     showMapsPois
                       ? 'w-8 h-8 border-[2.5px] shadow-[0_3px_10px_rgba(15,23,42,0.48)]'
                       : 'w-7 h-7 border-2 shadow-sm'
                   } rounded-full flex items-center justify-center cursor-pointer transition-all hover:scale-110 ${
-                    selectedPlaceId === p.id
+                    isPinHighlighted
                       ? 'border-slate-900 scale-125'
                       : isMultiList
                       ? 'border-amber-300'
@@ -1357,7 +1629,10 @@ export const MapView: React.FC<MapViewProps> = ({
                       : voteStatus === 'skip'
                       ? tx(' [SALTA]', ' [SKIP]')
                       : ''
-                  } (${(p.listNames || []).join(', ')})`}
+                  } (${(p.listNames || []).join(', ')}) · ${tx(
+                    'Clic sx: evidenzia · Clic dx: azioni',
+                    'Left-click: highlight · Right-click: actions'
+                  )}`}
                 >
                   {style.icon}
                 </div>
@@ -1369,6 +1644,8 @@ export const MapView: React.FC<MapViewProps> = ({
           {groupedAnchorPins.map((pin) => {
             const isLodgingBase =
               pin.primaryKind === 'base' && pin.matchedSavedPlace?.role === 'lodging';
+            const isAnchorHighlighted =
+              highlightedPinId === pin.id || selectedAnchorPin?.id === pin.id;
             const style =
               pin.primaryKind === 'morning_start'
                 ? {
@@ -1394,25 +1671,39 @@ export const MapView: React.FC<MapViewProps> = ({
               <AdvancedMarker
                 key={pin.id}
                 position={{ lat: pin.lat, lng: pin.lng }}
-                zIndex={65}
+                zIndex={isAnchorHighlighted ? 72 : 65}
                 onClick={() => {
                   if (lassoMode !== 'off' || anchorPickRequest) return;
-                  onSelectPlace(null);
-                  setSelectedSegmentState(null);
-                  setDraftNewPlace(null);
-                  setSelectedAnchorPin(pin);
+                  highlightIncomingLegForAnchor(pin);
                 }}
               >
                 <div
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (lassoMode !== 'off' || anchorPickRequest) return;
+                    markItemRightClick();
+                    onSelectPlace(null);
+                    setSelectedSegmentState(null);
+                    setDraftNewPlace(null);
+                    setSelectedAnchorPin(pin);
+                  }}
                   className={`px-2.5 h-8 rounded-xl text-white text-[11px] font-bold flex items-center gap-1.5 shadow-md border-2 cursor-pointer hover:scale-105 transition-transform whitespace-nowrap ${
-                    isLodgingBase ? 'border-cyan-300 ring-2 ring-cyan-500/40' : 'border-white'
+                    isAnchorHighlighted
+                      ? 'border-blue-300 ring-[3px] ring-blue-600 ring-offset-1 scale-105'
+                      : isLodgingBase
+                      ? 'border-cyan-300 ring-2 ring-cyan-500/40'
+                      : 'border-white'
                   }`}
                   style={{ backgroundColor: style.bg }}
                   title={`${style.label}: ${pin.title}${
                     pin.matchedSavedPlace?.listNames?.length
                       ? ` (${pin.matchedSavedPlace.listNames.join(', ')})`
                       : ''
-                  }`}
+                  } · ${tx(
+                    'Clic sx: evidenzia tratta · Clic dx: dettagli',
+                    'Left-click: highlight leg · Right-click: details'
+                  )}`}
                 >
                   {isLodgingBase ? (
                     <span className="w-4 h-4 rounded-full bg-cyan-600 inline-flex items-center justify-center shrink-0">
@@ -1430,9 +1721,12 @@ export const MapView: React.FC<MapViewProps> = ({
           {/* Large Numbered Itinerary Stop Markers (strictly synced 1:1 with TripPlannerView) */}
           {itineraryOverlayStops.map((st, idx) => {
             const isSelected = selectedPlaceId === st.place.id;
+            const isHighlightedPin = highlightedPinId === st.place.id;
             const voteStatus = getPlaceVoteStatus(st.place, members);
             const voteRingClass =
-              voteStatus === 'must_see'
+              isHighlightedPin
+                ? 'ring-[3.5px] ring-blue-600 ring-offset-2 ring-offset-white'
+                : voteStatus === 'must_see'
                 ? 'ring-[3.5px] ring-emerald-500 ring-offset-2 ring-offset-white'
                 : voteStatus === 'skip'
                 ? 'ring-[3.5px] ring-rose-500 ring-offset-2 ring-offset-white'
@@ -1450,20 +1744,32 @@ export const MapView: React.FC<MapViewProps> = ({
                   position={{ lat: st.place.lat, lng: st.place.lng }}
                   onClick={() => {
                     if (lassoMode !== 'off' || anchorPickRequest) return;
-                    setSelectedAnchorPin(null);
-                    setSelectedSegmentState(null);
-                    setDraftNewPlace(null);
-                    onSelectPlace(st.place);
+                    highlightIncomingLegForStop(
+                      st.dayNumber,
+                      st.place.id,
+                      st.place.lat,
+                      st.place.lng
+                    );
                   }}
-                  zIndex={isSelected ? 85 : 50}
+                  zIndex={isSelected || isHighlightedPin ? 85 : 50}
                 >
                   <div
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (lassoMode !== 'off' || anchorPickRequest) return;
+                      markItemRightClick();
+                      setSelectedAnchorPin(null);
+                      setSelectedSegmentState(null);
+                      setDraftNewPlace(null);
+                      onSelectPlace(st.place);
+                    }}
                     className={`w-9 h-9 rounded-full bg-amber-600 text-white flex items-center justify-center shadow-lg border-[2.5px] border-white cursor-pointer transition-transform duration-150 ${
-                      isSelected ? 'scale-115' : 'hover:scale-110'
+                      isSelected || isHighlightedPin ? 'scale-115' : 'hover:scale-110'
                     } ${voteRingClass}`}
                     title={tx(
-                      `Giorno ${st.dayNumber} · Ipotesi (${st.arrivalTime}–${st.departureTime}): ${st.place.title}`,
-                      `Day ${st.dayNumber} · Option (${st.arrivalTime}–${st.departureTime}): ${st.place.title}`
+                      `Giorno ${st.dayNumber} · Ipotesi (${st.arrivalTime}–${st.departureTime}): ${st.place.title} · Clic sx: evidenzia tratta · Clic dx: azioni`,
+                      `Day ${st.dayNumber} · Option (${st.arrivalTime}–${st.departureTime}): ${st.place.title} · Left-click: highlight leg · Right-click: actions`
                     )}
                   >
                     <Layers className="w-4 h-4 text-white" />
@@ -1478,20 +1784,32 @@ export const MapView: React.FC<MapViewProps> = ({
                 position={{ lat: st.place.lat, lng: st.place.lng }}
                 onClick={() => {
                   if (lassoMode !== 'off' || anchorPickRequest) return;
-                  setSelectedAnchorPin(null);
-                  setSelectedSegmentState(null);
-                  setDraftNewPlace(null);
-                  onSelectPlace(st.place);
+                  highlightIncomingLegForStop(
+                    st.dayNumber,
+                    st.place.id,
+                    st.place.lat,
+                    st.place.lng
+                  );
                 }}
-                zIndex={isSelected ? 88 : voteStatus === 'must_see' ? 60 : 52}
+                zIndex={isSelected || isHighlightedPin ? 88 : voteStatus === 'must_see' ? 60 : 52}
               >
                 <div
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (lassoMode !== 'off' || anchorPickRequest) return;
+                    markItemRightClick();
+                    setSelectedAnchorPin(null);
+                    setSelectedSegmentState(null);
+                    setDraftNewPlace(null);
+                    onSelectPlace(st.place);
+                  }}
                   className={`${
                     isSingleDayView
                       ? 'w-9 h-9 text-sm'
                       : 'h-9 px-2.5 text-xs'
                   } rounded-full text-white font-mono font-extrabold tabular-nums flex items-center justify-center shadow-lg border-[2.5px] border-white cursor-pointer transition-transform duration-150 ${
-                    isSelected ? 'scale-115' : 'hover:scale-110'
+                    isSelected || isHighlightedPin ? 'scale-115' : 'hover:scale-110'
                   } ${voteRingClass}`}
                   style={{ backgroundColor: st.color }}
                   title={`${tx(
@@ -1499,7 +1817,10 @@ export const MapView: React.FC<MapViewProps> = ({
                     `Day ${st.dayNumber} · Stop #${st.stopIndex}`
                   )} (${st.arrivalTime}–${st.departureTime}): ${st.place.title}${
                     voteStatus === 'must_see' ? ' [MUST-SEE]' : ''
-                  }`}
+                  } · ${tx(
+                    'Clic sx: evidenzia tratta in ingresso · Clic dx: azioni',
+                    'Left-click: highlight incoming leg · Right-click: actions'
+                  )}`}
                 >
                   {isSingleDayView
                     ? st.stopIndex
@@ -1689,14 +2010,32 @@ export const MapView: React.FC<MapViewProps> = ({
             </div>
           </div>
 
-          {hasWalkingSegments && !onlyUnvisitedSavedMode && (
-            <p className="mt-1.5 text-[11px] text-slate-500 leading-snug">
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 leading-snug">
+            <p>
               {tx(
-                'Clicca su qualsiasi tratto della linea per vedere mezzo, fermate e orari. Percorsi pedonali in beta: verifica marciapiedi e attraversamenti in loco.',
-                'Click anywhere on a route line to see transport mode, stops, and schedule. Walking directions are in beta: verify sidewalks and crossings on site.'
+                'Clic sinistro su tratta o numero tappa: evidenzia e centra l’intera tratta · Clic destro ovunque: apri il popup azioni (Esc o clic a vuoto per azzerare).',
+                'Left-click a route or stop number: highlight and center the full leg · Right-click anywhere: open the actions popup (Esc or empty click to clear).'
               )}
+              {hasWalkingSegments && !onlyUnvisitedSavedMode
+                ? ` ${tx(
+                    'Percorsi pedonali in beta: verifica marciapiedi e attraversamenti in loco.',
+                    'Walking directions are in beta: verify sidewalks and crossings on site.'
+                  )}`
+                : ''}
             </p>
-          )}
+            {(highlightedLegKey || highlightedPinId || highlightedPoiPoint) && (
+              <button
+                type="button"
+                onClick={clearHighlights}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-blue-300 bg-blue-50 text-blue-800 font-semibold hover:bg-blue-100 transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-3 h-3" />
+                {highlightedLegKey
+                  ? tx('Azzera tratta evidenziata', 'Clear highlighted leg')
+                  : tx('Azzera evidenziazione', 'Clear highlight')}
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>

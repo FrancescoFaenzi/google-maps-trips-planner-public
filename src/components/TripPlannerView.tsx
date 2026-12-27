@@ -1856,10 +1856,16 @@ export const TripPlannerView: React.FC<TripPlannerViewProps> = ({
                   className="text-sm font-bold text-slate-900 leading-snug"
                 >
                   {tx(
-                    `Inserisci tappa prima di «${insertAtSlot.beforeTitle}»`,
-                    `Insert stop before "${insertAtSlot.beforeTitle}"`
+                    `Inserisci una tappa prima di «${insertAtSlot.beforeTitle}»`,
+                    `Insert a stop before "${insertAtSlot.beforeTitle}"`
                   )}
                 </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {tx(
+                    'Scegli un luogo dai tuoi Saved Places: verrà inserito esattamente tra queste due tappe ricalcolando gli orari.',
+                    'Choose a place from your Saved Places: it will be inserted right between these two stops with recalculated times.'
+                  )}
+                </p>
               </div>
               <button
                 type="button"

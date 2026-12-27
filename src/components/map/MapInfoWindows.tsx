@@ -253,14 +253,15 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
 
   return (
     <>
-      {/* Interactive Segment Detail InfoWindow (opens at exact clicked point along route polyline or badge) */}
+      {/* 1. Horizontal Route Segment Detail InfoWindow (Right-click on route / badge) */}
       {selectedSegment && (
         <InfoWindow
           position={selectedSegmentPosition || selectedSegment.midpoint}
           onCloseClick={onCloseSegment}
           pixelOffset={[0, -10]}
+          maxWidth={480}
         >
-          <div className="w-72 p-1 text-slate-900 font-sans text-xs">
+          <div className="w-[min(430px,80vw)] p-1 text-slate-900 font-sans text-xs">
             {(() => {
               const isTransitSeg =
                 selectedSegment.visualMode === 'metro' ||
@@ -295,90 +296,126 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
               const hasTransitStops = Boolean(
                 selectedSegment.departureStop || selectedSegment.arrivalStop
               );
-              // Suppress redundant lineName subtitle when it merely repeats mode + lineCode (e.g. "Métro 4", "Ligne 4", "RER C")
               const normalizedLineName = (selectedSegment.lineName || '').trim();
               const isRedundantLineName =
                 !normalizedLineName ||
                 normalizedLineName.toUpperCase() === modeLabel.toUpperCase() ||
                 normalizedLineName.toUpperCase() === (lineCode || '').toUpperCase() ||
                 (Boolean(lineCode) &&
-                  normalizedLineName.length <= (lineCode!.length + 10) &&
+                  normalizedLineName.length <= lineCode!.length + 10 &&
                   normalizedLineName.toUpperCase().includes(lineCode!.toUpperCase()));
 
               return (
-                <>
-                  <div className="flex items-center gap-2 font-bold mb-1.5 flex-wrap">
-                    <TransitModeBadge
-                      visualMode={selectedSegment.visualMode}
-                      lineCode={lineCode}
-                      badgeLineColor={selectedSegment.badgeLineColor}
-                      badgeTextColor={selectedSegment.badgeTextColor}
-                      size="sm"
-                    />
-                    <span className="text-slate-900">
-                      {modeLabel}
-                      {showLineLabel ? ` · ${tx('Linea', 'Line')} ${lineCode}` : ''}
-                    </span>
+                <div className="space-y-1.5">
+                  {/* Top Header Row: Mode + Line + Duration/Distance/Day */}
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 font-bold min-w-0">
+                      <TransitModeBadge
+                        visualMode={selectedSegment.visualMode}
+                        lineCode={lineCode}
+                        badgeLineColor={selectedSegment.badgeLineColor}
+                        badgeTextColor={selectedSegment.badgeTextColor}
+                        size="sm"
+                      />
+                      <span className="text-slate-900 truncate">
+                        {modeLabel}
+                        {showLineLabel ? ` · ${tx('Linea', 'Line')} ${lineCode}` : ''}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 font-mono text-[11px] text-slate-700 tabular-nums shrink-0">
+                      <span className="font-bold text-slate-900">
+                        {selectedSegment.durationMinutes} min
+                      </span>
+                      <span className="text-slate-300">·</span>
+                      <span>
+                        {selectedSegment.distanceMeters >= 1000
+                          ? `${(selectedSegment.distanceMeters / 1000).toFixed(1)} km`
+                          : `${selectedSegment.distanceMeters} m`}
+                      </span>
+                      <span className="text-slate-300">·</span>
+                      <span className="font-sans font-semibold text-slate-500">
+                        {tx(`G${selectedSegment.dayNumber}`, `D${selectedSegment.dayNumber}`)}
+                      </span>
+                    </div>
                   </div>
 
-                  {!isRedundantLineName && (
-                    <p className="text-[11px] text-slate-500 mb-1.5 leading-snug">
-                      {normalizedLineName}
-                    </p>
-                  )}
+                  {/* Origin -> Destination */}
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                    <span className="font-medium truncate">
+                      {selectedSegment.fromTitle} → {selectedSegment.toTitle}
+                    </span>
+                    {!isRedundantLineName && (
+                      <span className="text-slate-400 shrink-0 truncate max-w-36">
+                        {normalizedLineName}
+                      </span>
+                    )}
+                  </div>
 
-                  {/* Boarding -> Alighting stops WITH integrated times for public transit */}
+                  {/* Boarding -> Alighting stops horizontally */}
                   {isTransitSeg && hasTransitStops ? (
-                    <div className="text-[11px] text-slate-700 mb-1.5 bg-slate-50 border border-slate-200 rounded-md px-2.5 py-1.5 space-y-1">
-                      <div className="flex items-baseline gap-1.5 flex-wrap">
-                        <span className="text-slate-500">{tx('Salita', 'Board')}</span>
-                        {selectedSegment.departureTime && (
-                          <span className="font-mono font-bold text-blue-700 tabular-nums">
-                            {selectedSegment.departureTime}
-                          </span>
-                        )}
-                        <strong className="font-semibold text-slate-900">
+                    <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-700 bg-slate-50 border border-slate-200 rounded-md px-2.5 py-1.5">
+                      <div className="min-w-0">
+                        <div className="text-[10px] text-slate-500 flex items-center gap-1">
+                          <span>{tx('Salita', 'Board')}</span>
+                          {selectedSegment.departureTime && (
+                            <span className="font-mono font-bold text-blue-700 tabular-nums">
+                              {selectedSegment.departureTime}
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-semibold text-slate-900 truncate">
                           {selectedSegment.departureStop || tx('Fermata partenza', 'Departure stop')}
-                        </strong>
+                        </div>
                       </div>
-                      <div className="flex items-baseline gap-1.5 flex-wrap">
-                        <span className="text-slate-500">{tx('Discesa', 'Alight')}</span>
-                        {selectedSegment.arrivalTime && (
-                          <span className="font-mono font-bold text-blue-700 tabular-nums">
-                            {selectedSegment.arrivalTime}
-                          </span>
-                        )}
-                        <strong className="font-semibold text-slate-900">
+                      <div className="min-w-0 border-l border-slate-200 pl-2">
+                        <div className="text-[10px] text-slate-500 flex items-center gap-1">
+                          <span>{tx('Discesa', 'Alight')}</span>
+                          {selectedSegment.arrivalTime && (
+                            <span className="font-mono font-bold text-blue-700 tabular-nums">
+                              {selectedSegment.arrivalTime}
+                            </span>
+                          )}
+                          {selectedSegment.stopCount ? (
+                            <span className="text-slate-400">
+                              ({selectedSegment.stopCount})
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="font-semibold text-slate-900 truncate">
                           {selectedSegment.arrivalStop || tx('Fermata arrivo', 'Arrival stop')}
-                        </strong>
-                        {selectedSegment.stopCount ? (
-                          <span className="text-slate-500">
-                            {tx(
-                              `(${selectedSegment.stopCount} fermate)`,
-                              `(${selectedSegment.stopCount} stops)`
-                            )}
-                          </span>
-                        ) : null}
+                        </div>
                       </div>
                     </div>
                   ) : (
                     selectedSegment.departureTime &&
                     selectedSegment.arrivalTime && (
-                      <div className="flex items-center gap-1.5 mb-1.5 px-2 py-1 rounded-md bg-blue-50/80 border border-blue-200/80 text-blue-950 font-mono text-[11px] font-bold tabular-nums">
-                        <Clock className="w-3 h-3 text-blue-600 shrink-0" />
-                        <span>
-                          {tx('Partenza', 'Depart')} {selectedSegment.departureTime}
-                        </span>
-                        <ArrowRight className="w-3 h-3 text-blue-400 shrink-0" />
-                        <span>
-                          {tx('Arrivo', 'Arrive')} {selectedSegment.arrivalTime}
-                        </span>
+                      <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-md bg-blue-50/80 border border-blue-200/80 text-blue-950 font-mono text-[11px] font-bold tabular-nums">
+                        <div className="flex items-center gap-1.5">
+                          <Clock className="w-3 h-3 text-blue-600 shrink-0" />
+                          <span>
+                            {tx('Partenza', 'Depart')} {selectedSegment.departureTime}
+                          </span>
+                          <ArrowRight className="w-3 h-3 text-blue-400 shrink-0" />
+                          <span>
+                            {tx('Arrivo', 'Arrive')} {selectedSegment.arrivalTime}
+                          </span>
+                        </div>
+                        {selectedSegment.routeSource === 'transitous' && (
+                          <a
+                            href="https://transitous.org/sources/"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-sans text-[10px] text-slate-500 hover:text-blue-700 underline underline-offset-2"
+                          >
+                            Transitous · OSM
+                          </a>
+                        )}
                       </div>
                     )
                   )}
 
                   {selectedSegment.isFallback && (
-                    <div className="mb-1.5 px-2 py-1.5 rounded-md bg-amber-50 border border-amber-200 flex items-center justify-between gap-2 text-[11px]">
+                    <div className="px-2.5 py-1 rounded-md bg-amber-50 border border-amber-200 flex items-center justify-between gap-2 text-[11px]">
                       <span className="font-semibold text-amber-900">
                         {getFallbackReasonLabel(selectedSegment.fallbackReason, lang)}
                       </span>
@@ -403,90 +440,52 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
                       )}
                     </div>
                   )}
-
-                  <p className="text-[11px] text-slate-600 font-medium leading-snug">
-                    {selectedSegment.fromTitle} → {selectedSegment.toTitle}
-                  </p>
-
-                  <div className="mt-1.5 pt-1.5 border-t border-slate-100 flex items-center gap-2 font-mono text-[11px] text-slate-700 tabular-nums flex-wrap">
-                    <span className="font-bold text-slate-900">
-                      {selectedSegment.durationMinutes} min
-                    </span>
-                    <span className="text-slate-300">·</span>
-                    <span>
-                      {selectedSegment.distanceMeters >= 1000
-                        ? `${(selectedSegment.distanceMeters / 1000).toFixed(1)} km`
-                        : `${selectedSegment.distanceMeters} m`}
-                    </span>
-                    <span className="text-slate-300">·</span>
-                    <span className="font-sans font-semibold text-slate-500">
-                      {tx(`G${selectedSegment.dayNumber}`, `D${selectedSegment.dayNumber}`)}
-                    </span>
-                    {selectedSegment.routeSource === 'transitous' && (
-                      <a
-                        href="https://transitous.org/sources/"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="ml-auto font-sans text-[10px] text-slate-400 hover:text-blue-700 underline decoration-slate-300 underline-offset-2 transition-colors"
-                        title={tx(
-                          'Orari e linee open-data forniti da Transitous (GTFS / OpenStreetMap)',
-                          'Open-data transit schedules provided by Transitous (GTFS / OpenStreetMap)'
-                        )}
-                      >
-                        Transitous · OSM
-                      </a>
-                    )}
-                  </div>
-                </>
+                </div>
               );
             })()}
           </div>
         </InfoWindow>
       )}
 
-      {/* Dedicated Anchor Pin InfoWindow */}
+      {/* 2. Horizontal Anchor Pin InfoWindow (Right-click on Base/Start/Break/Return pin) */}
       {selectedAnchorPin && (
         <InfoWindow
           position={{ lat: selectedAnchorPin.lat, lng: selectedAnchorPin.lng }}
           onCloseClick={onCloseAnchorPin}
           pixelOffset={[0, -18]}
+          maxWidth={480}
         >
-          <div className="w-68 p-1 text-slate-900 font-sans text-xs">
-            <div className="flex items-center gap-1.5 font-bold text-slate-900">
-              <Home className="w-3.5 h-3.5 text-slate-700 shrink-0" />
-              <span className="truncate">{selectedAnchorPin.title}</span>
-            </div>
-            {selectedAnchorPin.address && (
-              <p className="text-[11px] text-slate-500 mt-1 leading-snug">
-                {selectedAnchorPin.address}
-              </p>
-            )}
-            {selectedAnchorPin.matchedSavedPlace && (
-              <div className="mt-1.5 flex items-center gap-1 flex-wrap">
-                {(selectedAnchorPin.matchedSavedPlace.listNames || []).map((ln) => (
-                  <span
-                    key={ln}
-                    className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold"
-                  >
-                    {ln}
-                  </span>
-                ))}
-                <span className="px-1.5 py-0.5 rounded bg-cyan-50 text-cyan-800 border border-cyan-200 text-[10px] font-semibold">
+          <div className="w-[min(420px,80vw)] p-1 text-slate-900 font-sans text-xs space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 font-bold text-slate-900 text-sm">
+                  <Home className="w-3.5 h-3.5 text-slate-700 shrink-0" />
+                  <span className="truncate">{selectedAnchorPin.title}</span>
+                </div>
+                {selectedAnchorPin.address && (
+                  <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                    {selectedAnchorPin.address}
+                  </p>
+                )}
+              </div>
+              {selectedAnchorPin.matchedSavedPlace && (
+                <span className="text-[11px] font-semibold text-cyan-800 shrink-0 whitespace-nowrap">
                   {localizeRoleLabel(selectedAnchorPin.matchedSavedPlace.role, lang)}
                 </span>
-              </div>
-            )}
-            <div className="mt-2 space-y-1 border-t border-slate-100 pt-2">
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-x-4 gap-y-1 border-t border-slate-100 pt-1.5">
               {selectedAnchorPin.roles.map((r, idx) => (
                 <div
                   key={idx}
                   className="flex items-center justify-between gap-2 text-[11px] text-slate-700"
                 >
-                  <span className="font-semibold">
+                  <span className="font-semibold truncate">
                     {tx(`G${r.dayNumber}`, `D${r.dayNumber}`)} ·{' '}
                     {lang === 'en' ? localizeAnchorKind(r.kind, lang) : getAnchorKindLabel(r.kind)}
                   </span>
-                  <span className="font-mono font-bold text-slate-900 tabular-nums">
+                  <span className="font-mono font-bold text-slate-900 tabular-nums shrink-0">
                     {r.kind === 'midday_break'
                       ? `${r.arrivalTime}–${r.departureTime}`
                       : r.arrivalTime}
@@ -494,8 +493,9 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
                 </div>
               ))}
             </div>
+
             {(selectedAnchorPin.matchedSavedPlace || selectedAnchorPin.googleMapsUrl) && (
-              <div className="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+              <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-2">
                 {selectedAnchorPin.matchedSavedPlace ? (
                   <button
                     type="button"
@@ -525,243 +525,225 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
         </InfoWindow>
       )}
 
-      {/* Draft New Saved Place InfoWindow (from clicking a Google Maps POI or Add-Place mode) */}
+      {/* 3. Horizontal Draft New Saved Place InfoWindow (Right-click on Google Maps POI / Map) */}
       {draftNewPlace && (
         <InfoWindow
           position={{ lat: draftNewPlace.lat, lng: draftNewPlace.lng }}
           onCloseClick={onCloseDraftNewPlace}
           pixelOffset={[0, -14]}
+          maxWidth={560}
         >
-          <div className="w-72 p-1 text-slate-900 font-sans text-xs">
-            <div className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-800 mb-1.5">
-              <MapPinPlus className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span>{tx('Aggiungi ai tuoi Saved Places', 'Add to your Saved Places')}</span>
-              {draftNewPlace.isLoading && (
-                <Loader2 className="w-3 h-3 animate-spin text-emerald-600 ml-auto shrink-0" />
+          <div className="w-[min(510px,84vw)] p-1 text-slate-900 font-sans text-xs">
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-800">
+                <MapPinPlus className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>{tx('Aggiungi ai tuoi Saved Places', 'Add to your Saved Places')}</span>
+                {draftNewPlace.isLoading && (
+                  <Loader2 className="w-3 h-3 animate-spin text-emerald-600 shrink-0" />
+                )}
+              </div>
+              {draftNewPlace.rating && (
+                <span className="font-mono font-bold text-amber-600 shrink-0 tabular-nums">
+                  {draftNewPlace.rating.toFixed(1)}★
+                </span>
               )}
             </div>
 
             {draftNewPlace.existingPlaceId ? (
-              <div className="space-y-2">
-                <p className="text-xs font-bold text-slate-900 leading-snug">
-                  {draftNewPlace.title}
-                </p>
-                {draftNewPlace.address && (
-                  <p className="text-[11px] text-slate-500 leading-snug">
-                    {draftNewPlace.address}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-slate-900 leading-snug truncate">
+                    {draftNewPlace.title}
                   </p>
-                )}
-                <div className="rounded-lg bg-blue-50 border border-blue-200 px-2.5 py-2 text-[11px] text-blue-900 font-medium">
-                  {tx(
-                    'Questo luogo è già presente nei tuoi luoghi salvati.',
-                    'This place is already in your Saved Places.'
+                  {draftNewPlace.address && (
+                    <p className="text-[11px] text-slate-500 truncate">{draftNewPlace.address}</p>
                   )}
+                  <p className="text-[11px] text-blue-800 font-medium mt-1">
+                    {tx(
+                      'Questo luogo è già presente nei tuoi luoghi salvati.',
+                      'This place is already in your Saved Places.'
+                    )}
+                  </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => onOpenExistingPlace(draftNewPlace.existingPlaceId!)}
-                  className="w-full py-1.5 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  className="py-1.5 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
                 >
                   <span>{tx('Apri scheda luogo', 'Open place details')}</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
             ) : (
-              <div className="space-y-2">
-                <div>
-                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
-                    {tx('Nome luogo', 'Place name')}
-                  </label>
-                  <input
-                    type="text"
-                    value={draftTitle}
-                    onChange={(e) => setDraftTitle(e.target.value)}
-                    placeholder={tx('Es. Café de Flore', 'e.g. Café de Flore')}
-                    className="w-full px-2 py-1.5 rounded-md border border-slate-300 text-xs font-semibold text-slate-900 focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-
-                {draftNewPlace.address && (
-                  <p className="text-[11px] text-slate-500 leading-snug flex items-center justify-between gap-2">
-                    <span className="truncate">{draftNewPlace.address}</span>
-                    {draftNewPlace.rating && (
-                      <span className="font-mono font-bold text-amber-600 shrink-0 tabular-nums">
-                        {draftNewPlace.rating.toFixed(1)}★
-                      </span>
-                    )}
-                  </p>
-                )}
-
-                <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
+                {/* Left Column: Place Details & Selectors */}
+                <div className="sm:col-span-7 space-y-2">
                   <div>
-                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
-                      {tx('Categoria / Lista', 'Category / List')}
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      {tx('Nome luogo', 'Place name')}
                     </label>
-                    <select
-                      value={draftListId}
-                      onChange={(e) => setDraftListId(e.target.value)}
-                      className="w-full px-1.5 py-1 rounded-md border border-slate-200 bg-white text-[11px] font-semibold text-slate-800"
-                    >
-                      {lists.map((l) => (
-                        <option key={l.id} value={l.id}>
-                          {l.label}
-                        </option>
-                      ))}
-                      {lists.length === 0 && (
-                        <option value="list-manual-map">
-                          {tx('Salvati da Mappa', 'Saved from Map')}
-                        </option>
-                      )}
-                    </select>
+                    <input
+                      type="text"
+                      value={draftTitle}
+                      onChange={(e) => setDraftTitle(e.target.value)}
+                      placeholder={tx('Es. Café de Flore', 'e.g. Café de Flore')}
+                      className="w-full px-2 py-1 rounded-md border border-slate-300 text-xs font-semibold text-slate-900 focus:outline-none focus:border-emerald-500"
+                    />
                   </div>
 
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
-                      {tx('Ruolo', 'Role')}
-                    </label>
-                    <select
-                      value={draftRole}
-                      onChange={(e) => setDraftRole(e.target.value as PlaceRole)}
-                      className="w-full px-1.5 py-1 rounded-md border border-slate-200 bg-white text-[11px] font-semibold text-slate-800"
-                    >
-                      <option value="attraction">{localizeRoleLabel('attraction', lang)}</option>
-                      <option value="food">{localizeRoleLabel('food', lang)}</option>
-                      <option value="lodging">{localizeRoleLabel('lodging', lang)}</option>
-                      <option value="logistics">{localizeRoleLabel('logistics', lang)}</option>
-                      <option value="utility">{localizeRoleLabel('utility', lang)}</option>
-                    </select>
-                  </div>
-                </div>
+                  {draftNewPlace.address && (
+                    <p className="text-[11px] text-slate-500 truncate" title={draftNewPlace.address}>
+                      {draftNewPlace.address}
+                    </p>
+                  )}
 
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={draftNewPlace.isLoading && !draftTitle.trim()}
-                    onClick={() => {
-                      setShowDraftLockNotice(false);
-                      onConfirmAddDraftPlace({
-                        title:
-                          draftTitle.trim() ||
-                          draftNewPlace.title ||
-                          tx('Luogo salvato su mappa', 'Place saved on map'),
-                        listId: draftListId,
-                        role: draftRole,
-                      });
-                    }}
-                    className="flex-1 py-1.5 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
-                  >
-                    <Check className="w-3.5 h-3.5 shrink-0" />
-                    <span>{tx('Salva nei miei luoghi', 'Save to my places')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowDraftLockNotice(true)}
-                    className="py-1.5 px-2.5 rounded-lg bg-white hover:bg-indigo-50 text-slate-800 hover:text-indigo-900 border border-slate-300 hover:border-indigo-400 font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0"
-                    title={tx(
-                      'Per fissare questo luogo salvalo prima in una lista',
-                      'Save this place to a list first to lock it'
-                    )}
-                  >
-                    <Lock className="w-3 h-3 shrink-0 text-indigo-600" />
-                    <span>{tx('Fissa', 'Lock')}</span>
-                  </button>
-                </div>
-
-                {/* Save & immediately add to itinerary day (auto-saves into selected list + optimizes day) */}
-                {itineraries.length > 0 && onAddOrMovePlaceToDay && (() => {
-                  const targetDayObj =
-                    (typeof activeDayFilter === 'number'
-                      ? itineraries.find((d) => d.dayNumber === activeDayFilter)
-                      : itineraries.find((d) => d.dayNumber === selectedTargetDayNum)) ||
-                    itineraries[0];
-                  if (!targetDayObj) return null;
-                  const targetLocked = isDayDateLocked(lockedDayDates, targetDayObj.dateIso);
-                  return (
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-1.5">
-                        {activeDayFilter === 'all' && itineraries.length > 1 && (
-                          <select
-                            value={targetDayObj.dayNumber}
-                            onChange={(e) => setSelectedTargetDayNum(Number(e.target.value))}
-                            aria-label={tx('Giorno destinazione', 'Target day')}
-                            className="px-1.5 py-1.5 rounded-lg border border-blue-200 bg-white text-[11px] font-bold text-slate-800 shrink-0"
-                          >
-                            {itineraries.map((d) => {
-                              const locked = isDayDateLocked(lockedDayDates, d.dateIso);
-                              return (
-                                <option key={d.dayNumber} value={d.dayNumber}>
-                                  {tx(`G${d.dayNumber}`, `D${d.dayNumber}`)}
-                                  {locked ? ' 🔒' : ''}
-                                </option>
-                              );
-                            })}
-                          </select>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                        {tx('Lista', 'List')}
+                      </label>
+                      <select
+                        value={draftListId}
+                        onChange={(e) => setDraftListId(e.target.value)}
+                        className="w-full px-1.5 py-1 rounded-md border border-slate-200 bg-white text-[11px] font-semibold text-slate-800"
+                      >
+                        {lists.map((l) => (
+                          <option key={l.id} value={l.id}>
+                            {l.label}
+                          </option>
+                        ))}
+                        {lists.length === 0 && (
+                          <option value="list-manual-map">
+                            {tx('Salvati da Mappa', 'Saved from Map')}
+                          </option>
                         )}
-                        <button
-                          type="button"
-                          disabled={targetLocked || (draftNewPlace.isLoading && !draftTitle.trim())}
-                          onClick={() => {
-                            setShowDraftLockNotice(false);
-                            onConfirmAddDraftPlace({
-                              title:
-                                draftTitle.trim() ||
-                                draftNewPlace.title ||
-                                tx('Luogo salvato su mappa', 'Place saved on map'),
-                              listId: draftListId,
-                              role: draftRole,
-                              addToDayNumber: targetDayObj.dayNumber,
-                            });
-                          }}
-                          className="flex-1 py-1.5 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                          title={
-                            targetLocked
-                              ? tx(
-                                  `Giorno ${targetDayObj.dayNumber} bloccato in Itinerario`,
-                                  `Day ${targetDayObj.dayNumber} is locked in Itinerary`
-                                )
-                              : tx(
-                                  `Salva nella lista scelta e inserisci nel Giorno ${targetDayObj.dayNumber} ottimizzando il percorso`,
-                                  `Save to the selected list and add to Day ${targetDayObj.dayNumber} with route optimization`
-                                )
-                          }
-                        >
-                          <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
-                          <span>
-                            {tx(
-                              `Salva e aggiungi al G${targetDayObj.dayNumber}`,
-                              `Save & add to D${targetDayObj.dayNumber}`
-                            )}
-                          </span>
-                        </button>
-                      </div>
-                      {targetLocked && (
-                        <p className="text-[10px] text-amber-800 font-semibold">
-                          {tx(
-                            `G${targetDayObj.dayNumber} bloccato: sbloccalo in Itinerario per aggiungere tappe.`,
-                            `D${targetDayObj.dayNumber} is locked: unlock it in Itinerary to add stops.`
-                          )}
-                        </p>
-                      )}
+                      </select>
                     </div>
-                  );
-                })()}
 
-                {showDraftLockNotice && (
-                  <div
-                    role="alert"
-                    className="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-2 text-[11px] text-amber-950 flex items-start gap-1.5 leading-snug"
-                  >
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                    <span>
-                      {tx(
-                        'Per fissare giorno e ora devi prima salvare questo luogo in una delle tue liste salvate, poi potrai procedere.',
-                        'To lock a day and time, save this place to one of your saved lists first, then proceed.'
-                      )}
-                    </span>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                        {tx('Ruolo', 'Role')}
+                      </label>
+                      <select
+                        value={draftRole}
+                        onChange={(e) => setDraftRole(e.target.value as PlaceRole)}
+                        className="w-full px-1.5 py-1 rounded-md border border-slate-200 bg-white text-[11px] font-semibold text-slate-800"
+                      >
+                        <option value="attraction">{localizeRoleLabel('attraction', lang)}</option>
+                        <option value="food">{localizeRoleLabel('food', lang)}</option>
+                        <option value="lodging">{localizeRoleLabel('lodging', lang)}</option>
+                        <option value="logistics">{localizeRoleLabel('logistics', lang)}</option>
+                        <option value="utility">{localizeRoleLabel('utility', lang)}</option>
+                      </select>
+                    </div>
                   </div>
-                )}
+                </div>
 
-                <div className="pt-1.5 border-t border-slate-100 flex flex-col gap-1">
+                {/* Right Column: Actions */}
+                <div className="sm:col-span-5 sm:border-l sm:border-slate-100 sm:pl-3 space-y-2">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={draftNewPlace.isLoading && !draftTitle.trim()}
+                      onClick={() => {
+                        setShowDraftLockNotice(false);
+                        onConfirmAddDraftPlace({
+                          title:
+                            draftTitle.trim() ||
+                            draftNewPlace.title ||
+                            tx('Luogo salvato su mappa', 'Place saved on map'),
+                          listId: draftListId,
+                          role: draftRole,
+                        });
+                      }}
+                      className="flex-1 py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+                    >
+                      <Check className="w-3.5 h-3.5 shrink-0" />
+                      <span>{tx('Salva', 'Save')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowDraftLockNotice(true)}
+                      className="py-1.5 px-2.5 rounded-lg bg-white hover:bg-indigo-50 text-slate-800 hover:text-indigo-900 border border-slate-300 hover:border-indigo-400 font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                      title={tx(
+                        'Per fissare questo luogo salvalo prima in una lista',
+                        'Save this place to a list first to lock it'
+                      )}
+                    >
+                      <Lock className="w-3 h-3 shrink-0 text-indigo-600" />
+                      <span>{tx('Fissa', 'Lock')}</span>
+                    </button>
+                  </div>
+
+                  {itineraries.length > 0 &&
+                    onAddOrMovePlaceToDay &&
+                    (() => {
+                      const targetDayObj =
+                        (typeof activeDayFilter === 'number'
+                          ? itineraries.find((d) => d.dayNumber === activeDayFilter)
+                          : itineraries.find((d) => d.dayNumber === selectedTargetDayNum)) ||
+                        itineraries[0];
+                      if (!targetDayObj) return null;
+                      const targetLocked = isDayDateLocked(lockedDayDates, targetDayObj.dateIso);
+                      return (
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-1">
+                            {activeDayFilter === 'all' && itineraries.length > 1 && (
+                              <select
+                                value={targetDayObj.dayNumber}
+                                onChange={(e) => setSelectedTargetDayNum(Number(e.target.value))}
+                                aria-label={tx('Giorno destinazione', 'Target day')}
+                                className="px-1.5 py-1.5 rounded-lg border border-blue-200 bg-white text-[11px] font-bold text-slate-800 shrink-0"
+                              >
+                                {itineraries.map((d) => {
+                                  const locked = isDayDateLocked(lockedDayDates, d.dateIso);
+                                  return (
+                                    <option key={d.dayNumber} value={d.dayNumber}>
+                                      {tx(`G${d.dayNumber}`, `D${d.dayNumber}`)}
+                                      {locked ? ' 🔒' : ''}
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                            )}
+                            <button
+                              type="button"
+                              disabled={targetLocked || (draftNewPlace.isLoading && !draftTitle.trim())}
+                              onClick={() => {
+                                setShowDraftLockNotice(false);
+                                onConfirmAddDraftPlace({
+                                  title:
+                                    draftTitle.trim() ||
+                                    draftNewPlace.title ||
+                                    tx('Luogo salvato su mappa', 'Place saved on map'),
+                                  listId: draftListId,
+                                  role: draftRole,
+                                  addToDayNumber: targetDayObj.dayNumber,
+                                });
+                              }}
+                              className="flex-1 py-1.5 px-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+                            >
+                              <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                {tx(
+                                  `Salva + G${targetDayObj.dayNumber}`,
+                                  `Save + D${targetDayObj.dayNumber}`
+                                )}
+                              </span>
+                            </button>
+                          </div>
+                          {targetLocked && (
+                            <p className="text-[10px] text-amber-800 font-semibold leading-snug">
+                              {tx(
+                                `G${targetDayObj.dayNumber} bloccato in Itinerario.`,
+                                `D${targetDayObj.dayNumber} is locked in Itinerary.`
+                              )}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
+
                   <a
                     href={
                       draftNewPlace.googleMapsUrl ||
@@ -773,466 +755,500 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
                     }
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center justify-center gap-1 text-[11px] font-semibold text-blue-600 hover:text-blue-800"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:text-blue-800"
                   >
-                    <span>
-                      {tx(
-                        'Apri su Google Maps per salvare anche lì',
-                        'Open on Google Maps to save there too'
-                      )}
-                    </span>
+                    <span>{tx('Apri su Google Maps', 'Open on Google Maps')}</span>
                     <ExternalLink className="w-3 h-3 shrink-0" />
                   </a>
                 </div>
+
+                {showDraftLockNotice && (
+                  <div
+                    role="alert"
+                    className="sm:col-span-12 rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-[11px] text-amber-950 flex items-center gap-1.5 leading-snug"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span>
+                      {tx(
+                        'Per fissare giorno e ora salva prima questo luogo in una delle tue liste salvate, poi procedi.',
+                        'To lock a day and time, save this place to one of your saved lists first, then proceed.'
+                      )}
+                    </span>
+                  </div>
+                )}
               </div>
             )}
           </div>
         </InfoWindow>
       )}
 
-      {/* Rich Place InfoWindow */}
+      {/* 4. Wide Horizontal Place InfoWindow (Zero internal scrolling) */}
       {selectedPlace && (
         <InfoWindow
           position={{ lat: selectedPlace.lat, lng: selectedPlace.lng }}
           onCloseClick={onClosePlace}
-          pixelOffset={[0, -22]}
+          pixelOffset={[0, -20]}
+          maxWidth={580}
         >
-          <div className="w-76 p-1 text-slate-900 font-sans">
-            {activePlaceItineraryMeta && (
-              <div className="mb-2 flex items-center justify-between gap-2 flex-wrap bg-slate-50 border border-slate-200 rounded-lg px-2 py-1.5">
-                <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 min-w-0">
-                  <span
-                    className="w-2.5 h-2.5 rounded-full shrink-0"
-                    style={{
-                      backgroundColor: activePlaceItineraryMeta.isHypothesis
-                        ? '#d97706'
-                        : activePlaceItineraryMeta.color,
-                    }}
-                  />
-                  <span>
-                    {tx(
-                      `G${activePlaceItineraryMeta.dayNumber}`,
-                      `D${activePlaceItineraryMeta.dayNumber}`
-                    )}
-                  </span>
-                  <span className="text-slate-300">·</span>
-                  <span>
-                    {activePlaceItineraryMeta.isHypothesis
-                      ? tx('Ipotesi', 'Option')
-                      : tx(
-                          `#${activePlaceItineraryMeta.stopIndex}`,
-                          `#${activePlaceItineraryMeta.stopIndex}`
-                        )}
-                  </span>
-                  <span className="text-slate-300">·</span>
-                  <span className="font-mono tabular-nums text-slate-600">
-                    {activePlaceItineraryMeta.arrivalTime}–
-                    {activePlaceItineraryMeta.departureTime}
-                  </span>
+          <div className="w-[min(530px,86vw)] p-1 text-slate-900 font-sans">
+            {/* Compact Top Header Bar */}
+            <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h4 className="text-sm font-bold leading-snug text-slate-900 truncate">
+                    {selectedPlace.title}
+                  </h4>
+                  {selectedPlace.rating && (
+                    <span className="font-mono text-xs font-bold text-amber-600 shrink-0 tabular-nums">
+                      {selectedPlace.rating.toFixed(1)}★
+                    </span>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onJumpToItineraryStop(
-                      activePlaceItineraryMeta.dayNumber,
-                      selectedPlace.id
-                    )
-                  }
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer transition-colors shrink-0"
-                >
-                  <span>{tx('In Itinerario', 'In Itinerary')}</span>
-                  <ArrowRight className="w-3 h-3" />
-                </button>
+                <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                  <span>
+                    {lang === 'en'
+                      ? localizeCategoryLabel(selectedPlace.category, lang)
+                      : selectedPlace.category}
+                  </span>
+                  {(selectedPlace.listNames || []).length > 0 && (
+                    <>
+                      <span className="text-slate-300" aria-hidden="true">·</span>
+                      <span className="text-slate-600 font-medium">
+                        {(selectedPlace.listNames || []).join(', ')}
+                      </span>
+                    </>
+                  )}
+                </div>
               </div>
-            )}
 
-            <div className="flex items-start justify-between gap-2">
-              <h4 className="text-sm font-bold leading-snug">{selectedPlace.title}</h4>
-              {selectedPlace.rating && (
-                <span className="font-mono text-xs font-bold text-amber-600 shrink-0 tabular-nums">
-                  {selectedPlace.rating.toFixed(1)}★
-                </span>
+              {activePlaceItineraryMeta && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-700 font-mono tabular-nums whitespace-nowrap">
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{
+                        backgroundColor: activePlaceItineraryMeta.isHypothesis
+                          ? '#d97706'
+                          : activePlaceItineraryMeta.color,
+                      }}
+                    />
+                    <span>
+                      {tx(
+                        `G${activePlaceItineraryMeta.dayNumber}`,
+                        `D${activePlaceItineraryMeta.dayNumber}`
+                      )}
+                      {activePlaceItineraryMeta.isHypothesis
+                        ? ` · ${tx('Ipotesi', 'Option')}`
+                        : ` #${activePlaceItineraryMeta.stopIndex}`}
+                    </span>
+                    <span className="text-slate-400">
+                      {activePlaceItineraryMeta.arrivalTime}–{activePlaceItineraryMeta.departureTime}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onJumpToItineraryStop(
+                        activePlaceItineraryMeta.dayNumber,
+                        selectedPlace.id
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer transition-colors shrink-0 whitespace-nowrap"
+                  >
+                    <span>{tx('Itinerario', 'Itinerary')}</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                </div>
               )}
             </div>
 
-            {selectedPlace.address && (
-              <p className="text-[11px] text-slate-500 mt-1 leading-snug">
-                {selectedPlace.address}
-              </p>
-            )}
+            {/* Horizontal 2-Column Body: Left = Info & Hours | Right = Quick Actions */}
+            <div className="mt-2 grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
+              {/* Left Column: Address, Note, Verified Hours, External Links */}
+              <div className="sm:col-span-5 space-y-1.5 text-[11px] min-w-0">
+                {selectedPlace.address && (
+                  <p className="text-slate-600 leading-snug line-clamp-2">
+                    {selectedPlace.address}
+                  </p>
+                )}
 
-            <div className="mt-2 flex flex-wrap gap-1">
-              {(selectedPlace.listNames || []).map((ln) => (
-                <span
-                  key={ln}
-                  className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200"
-                >
-                  {ln}
-                </span>
-              ))}
-              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
-                {lang === 'en'
-                  ? localizeCategoryLabel(selectedPlace.category, lang)
-                  : selectedPlace.category}
-              </span>
-            </div>
+                {selectedPlace.note && (
+                  <p className="text-slate-700 bg-amber-50/70 border border-amber-200/80 rounded px-2 py-1 leading-snug line-clamp-2">
+                    <span className="font-semibold">{tx('Nota:', 'Note:')}</span>{' '}
+                    {selectedPlace.note}
+                  </p>
+                )}
 
-            {selectedPlace.note && (
-              <p className="mt-2 text-[11px] text-slate-700 bg-amber-50/70 border border-amber-200/80 rounded p-1.5">
-                {tx('Nota:', 'Note:')} {selectedPlace.note}
-              </p>
-            )}
-
-            {selectedPlace.openingHoursText && selectedPlace.openingHoursText.length > 0 && (
-              <div className="mt-2 text-[10px] text-slate-600 bg-slate-50 rounded p-1.5 border border-slate-200">
-                <div className="font-semibold text-slate-800 flex items-center gap-1 mb-0.5">
-                  <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                  <span>{tx('Orari verificati', 'Verified hours')}</span>
-                </div>
-                <p className="line-clamp-2">
-                  {selectedPlace.openingHoursText.slice(0, 2).join(' · ')}
-                </p>
-              </div>
-            )}
-
-            {/* Role quick-override */}
-            <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-              <label className="text-[10px] font-semibold text-slate-500 uppercase">
-                {tx('Ruolo:', 'Role:')}
-              </label>
-              <select
-                value={selectedPlace.role}
-                onChange={(e) => onChangePlaceRole(selectedPlace.id, e.target.value as PlaceRole)}
-                className="text-[11px] font-semibold border border-slate-200 rounded px-1.5 py-0.5 bg-white"
-              >
-                <option value="attraction">{localizeRoleLabel('attraction', lang)}</option>
-                <option value="food">{localizeRoleLabel('food', lang)}</option>
-                <option value="lodging">{localizeRoleLabel('lodging', lang)}</option>
-                <option value="logistics">{localizeRoleLabel('logistics', lang)}</option>
-                <option value="utility">{localizeRoleLabel('utility', lang)}</option>
-              </select>
-            </div>
-
-            {/* Group vote shortcut synchronized with Itinerary & Saved Places */}
-            {members[0] &&
-              (() => {
-                const currentVoteStatus = getPlaceVoteStatus(selectedPlace, members);
-                const isMustSee = currentVoteStatus === 'must_see';
-                const isSkip = currentVoteStatus === 'skip';
-                return (
-                  <div className="mt-2 flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-semibold text-slate-500">
-                      {tx('Priorità:', 'Priority:')}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onVote(selectedPlace.id, members[0].id, isMustSee ? 'neutral' : 'yes')
-                        }
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded border cursor-pointer transition-colors ${
-                          isMustSee
-                            ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700'
-                            : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-300 hover:text-emerald-700'
-                        }`}
-                      >
-                        <Star className={`w-3 h-3 ${isMustSee ? 'fill-current' : ''}`} />
-                        <span>Must-see</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onVote(selectedPlace.id, members[0].id, isSkip ? 'neutral' : 'no')
-                        }
-                        className={`px-2 py-0.5 text-[11px] font-semibold rounded border cursor-pointer transition-colors ${
-                          isSkip
-                            ? 'bg-rose-600 text-white border-rose-600 hover:bg-rose-700'
-                            : 'bg-white text-slate-700 border-slate-200 hover:border-rose-300 hover:text-rose-700'
-                        }`}
-                      >
-                        {tx('Salta', 'Skip')}
-                      </button>
+                {selectedPlace.openingHoursText && selectedPlace.openingHoursText.length > 0 && (
+                  <div className="text-[10px] text-slate-600 bg-slate-50 rounded px-2 py-1 border border-slate-200">
+                    <div className="font-semibold text-slate-800 flex items-center gap-1">
+                      <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
+                      <span>{tx('Orari verificati', 'Verified hours')}</span>
                     </div>
+                    <p className="line-clamp-2 mt-0.5">
+                      {selectedPlace.openingHoursText.slice(0, 2).join(' · ')}
+                    </p>
                   </div>
-                );
-              })()}
+                )}
 
-            {/* Fixed / Booked stop lock action */}
-            {onOpenFixedStopModal && !selectedPlace.needsGeocoding && (() => {
-              const existingFixed = findFixedStopByPlaceId(fixedStops, selectedPlace.id);
-              const fixedEnd = existingFixed ? getFixedStopEndTime(existingFixed) : null;
-              return (
-                <div className="mt-2 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-semibold text-slate-500">
-                      {tx('Orario fisso:', 'Fixed slot:')}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onOpenFixedStopModal(selectedPlace)}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-md border cursor-pointer transition-colors ${
-                        existingFixed
-                          ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
-                          : 'bg-white text-slate-800 border-slate-300 hover:border-indigo-400 hover:bg-indigo-50/70 hover:text-indigo-900'
-                      }`}
-                    >
-                      <Lock className="w-3 h-3 shrink-0" />
-                      <span>
-                        {existingFixed ? tx('Fissata', 'Locked') : tx('Fissa', 'Lock')}
-                      </span>
-                    </button>
-                  </div>
-                  {existingFixed && fixedEnd && (
+                {/* Fixed slot summary if active */}
+                {(() => {
+                  const existingFixed = findFixedStopByPlaceId(fixedStops, selectedPlace.id);
+                  const fixedEnd = existingFixed ? getFixedStopEndTime(existingFixed) : null;
+                  if (!existingFixed || !fixedEnd) return null;
+                  return (
                     <div className="rounded-md bg-indigo-50/80 border border-indigo-200 px-2 py-1 text-[10px] text-indigo-950 font-mono tabular-nums">
-                      <span>
+                      <div className="font-bold">
                         {existingFixed.dateIso} · {existingFixed.startTime}–{fixedEnd} ({existingFixed.durationMinutes}m)
-                      </span>
+                      </div>
                       {existingFixed.bookingNote && (
-                        <div className="font-sans text-indigo-800 truncate mt-0.5">
+                        <div className="font-sans text-indigo-800 truncate">
                           {existingFixed.bookingNote}
                         </div>
                       )}
                     </div>
+                  );
+                })()}
+
+                <div className="pt-1 flex items-center gap-3 flex-wrap">
+                  {selectedPlace.websiteUrl && (
+                    <a
+                      href={selectedPlace.websiteUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:text-emerald-900 whitespace-nowrap"
+                    >
+                      <Globe className="w-3 h-3" />
+                      <span>{tx('Sito', 'Website')}</span>
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                  )}
+                  {selectedPlace.googleMapsUrl && (
+                    <a
+                      href={selectedPlace.googleMapsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:text-blue-800 whitespace-nowrap"
+                    >
+                      <span>{tx('Apri Maps', 'Open Maps')}</span>
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
                   )}
                 </div>
-              );
-            })()}
+              </div>
 
-            {/* Quick Add to displayed day (or Move from another day with confirmation) */}
-            {itineraries.length > 0 &&
-              onAddOrMovePlaceToDay &&
-              !selectedPlace.needsGeocoding &&
-              (() => {
-                const targetDayObj =
-                  (typeof activeDayFilter === 'number'
-                    ? itineraries.find((d) => d.dayNumber === activeDayFilter)
-                    : itineraries.find((d) => d.dayNumber === selectedTargetDayNum)) ||
-                  itineraries[0];
-                if (!targetDayObj) return null;
+              {/* Right Column: Compact Operational Controls */}
+              <div className="sm:col-span-7 sm:border-l sm:border-slate-100 sm:pl-3 space-y-1.5">
+                {/* Row 1: Role */}
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-semibold text-slate-500">
+                    {tx('Ruolo', 'Role')}
+                  </label>
+                  <select
+                    value={selectedPlace.role}
+                    onChange={(e) => onChangePlaceRole(selectedPlace.id, e.target.value as PlaceRole)}
+                    className="text-[11px] font-semibold border border-slate-200 rounded-md px-2 py-0.5 bg-white text-slate-800"
+                  >
+                    <option value="attraction">{localizeRoleLabel('attraction', lang)}</option>
+                    <option value="food">{localizeRoleLabel('food', lang)}</option>
+                    <option value="lodging">{localizeRoleLabel('lodging', lang)}</option>
+                    <option value="logistics">{localizeRoleLabel('logistics', lang)}</option>
+                    <option value="utility">{localizeRoleLabel('utility', lang)}</option>
+                  </select>
+                </div>
 
-                const currentScheduledMeta = allDaysItineraryDict[selectedPlace.id];
-                const currentScheduledDay = currentScheduledMeta?.dayNumber ?? null;
-                if (currentScheduledDay === targetDayObj.dayNumber) return null;
+                {/* Row 2: Priority + Lock */}
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[11px] font-semibold text-slate-500">
+                    {tx('Azioni', 'Actions')}
+                  </span>
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {members[0] &&
+                      (() => {
+                        const currentVoteStatus = getPlaceVoteStatus(selectedPlace, members);
+                        const isMustSee = currentVoteStatus === 'must_see';
+                        const isSkip = currentVoteStatus === 'skip';
+                        return (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onVote(selectedPlace.id, members[0].id, isMustSee ? 'neutral' : 'yes')
+                              }
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md border cursor-pointer transition-colors whitespace-nowrap ${
+                                isMustSee
+                                  ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700'
+                                  : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-300 hover:text-emerald-700'
+                              }`}
+                            >
+                              <Star className={`w-3 h-3 ${isMustSee ? 'fill-current' : ''}`} />
+                              <span>Must-see</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onVote(selectedPlace.id, members[0].id, isSkip ? 'neutral' : 'no')
+                              }
+                              className={`px-2 py-0.5 text-[11px] font-semibold rounded-md border cursor-pointer transition-colors whitespace-nowrap ${
+                                isSkip
+                                  ? 'bg-rose-600 text-white border-rose-600 hover:bg-rose-700'
+                                  : 'bg-white text-slate-700 border-slate-200 hover:border-rose-300 hover:text-rose-700'
+                              }`}
+                            >
+                              {tx('Salta', 'Skip')}
+                            </button>
+                          </>
+                        );
+                      })()}
 
-                const sourceDayObj =
-                  currentScheduledDay !== null
-                    ? itineraries.find((d) => d.dayNumber === currentScheduledDay) || null
-                    : null;
-                const targetLocked = isDayDateLocked(lockedDayDates, targetDayObj.dateIso);
-                const sourceLocked = sourceDayObj
-                  ? isDayDateLocked(lockedDayDates, sourceDayObj.dateIso)
-                  : false;
-                const existingFixed = findFixedStopByPlaceId(fixedStops, selectedPlace.id);
-                const isMovingAcrossDays = currentScheduledDay !== null;
-                const blockedByFixed = Boolean(isMovingAcrossDays && existingFixed);
-                const blockedByLock = targetLocked || sourceLocked;
-                const isConfirmOpen =
-                  pendingMoveConfirm &&
-                  pendingMoveConfirm.placeId === selectedPlace.id &&
-                  pendingMoveConfirm.toDayNumber === targetDayObj.dayNumber;
-
-                return (
-                  <div className="mt-2 pt-2 border-t border-slate-100 space-y-1.5">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-[10px] font-semibold text-slate-500">
-                        {tx('Itinerario:', 'Itinerary:')}
-                      </span>
-                      <div className="flex items-center gap-1">
-                        {activeDayFilter === 'all' && itineraries.length > 1 && (
-                          <select
-                            value={targetDayObj.dayNumber}
-                            onChange={(e) => setSelectedTargetDayNum(Number(e.target.value))}
-                            aria-label={tx('Giorno destinazione', 'Target day')}
-                            className="px-1.5 py-1 rounded-md border border-slate-300 bg-white text-[11px] font-bold text-slate-800"
-                          >
-                            {itineraries.map((d) => {
-                              const locked = isDayDateLocked(lockedDayDates, d.dateIso);
-                              return (
-                                <option key={d.dayNumber} value={d.dayNumber}>
-                                  {tx(`G${d.dayNumber}`, `D${d.dayNumber}`)}
-                                  {locked ? ' 🔒' : ''}
-                                </option>
-                              );
-                            })}
-                          </select>
-                        )}
+                    {onOpenFixedStopModal && !selectedPlace.needsGeocoding && (() => {
+                      const existingFixed = findFixedStopByPlaceId(fixedStops, selectedPlace.id);
+                      return (
                         <button
                           type="button"
-                          disabled={blockedByFixed || blockedByLock}
-                          onClick={() => {
-                            if (isMovingAcrossDays && currentScheduledDay !== null) {
-                              setPendingMoveConfirm({
-                                placeId: selectedPlace.id,
-                                fromDayNumber: currentScheduledDay,
-                                toDayNumber: targetDayObj.dayNumber,
-                              });
-                            } else {
-                              onAddOrMovePlaceToDay(selectedPlace, targetDayObj.dayNumber);
-                            }
-                          }}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-md border transition-colors ${
-                            blockedByFixed || blockedByLock
-                              ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                              : isMovingAcrossDays
-                              ? 'bg-amber-600 text-white border-amber-600 hover:bg-amber-700 cursor-pointer'
-                              : 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700 cursor-pointer'
+                          onClick={() => onOpenFixedStopModal(selectedPlace)}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md border cursor-pointer transition-colors whitespace-nowrap ${
+                            existingFixed
+                              ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
+                              : 'bg-white text-slate-800 border-slate-300 hover:border-indigo-400 hover:bg-indigo-50/70 hover:text-indigo-900'
                           }`}
                         >
-                          {isMovingAcrossDays ? (
-                            <ArrowLeftRight className="w-3 h-3 shrink-0" />
-                          ) : (
-                            <CalendarPlus className="w-3 h-3 shrink-0" />
-                          )}
+                          <Lock className="w-3 h-3 shrink-0" />
                           <span>
-                            {isMovingAcrossDays
-                              ? tx(
-                                  `Sposta in G${targetDayObj.dayNumber}`,
-                                  `Move to D${targetDayObj.dayNumber}`
-                                )
-                              : tx(
-                                  `Aggiungi al G${targetDayObj.dayNumber}`,
-                                  `Add to D${targetDayObj.dayNumber}`
-                                )}
+                            {existingFixed ? tx('Fissata', 'Locked') : tx('Fissa', 'Lock')}
                           </span>
                         </button>
-                      </div>
-                    </div>
-
-                    {blockedByFixed && (
-                      <p className="text-[10px] text-indigo-800 bg-indigo-50 border border-indigo-200 rounded px-2 py-1 leading-snug">
-                        {tx(
-                          `Tappa fissata nel G${currentScheduledDay}: usa il tasto Fissa sopra per cambiare giorno.`,
-                          `Stop is locked on D${currentScheduledDay}: use Lock above to move it.`
-                        )}
-                      </p>
-                    )}
-
-                    {!blockedByFixed && blockedByLock && (
-                      <p className="text-[10px] text-amber-900 bg-amber-50 border border-amber-200 rounded px-2 py-1 leading-snug">
-                        {targetLocked && sourceLocked
-                          ? tx(
-                              `Sia G${currentScheduledDay} che G${targetDayObj.dayNumber} sono bloccati.`,
-                              `Both D${currentScheduledDay} and D${targetDayObj.dayNumber} are locked.`
-                            )
-                          : targetLocked
-                          ? tx(
-                              `G${targetDayObj.dayNumber} è bloccato: sbloccalo in Itinerario per aggiungere tappe.`,
-                              `D${targetDayObj.dayNumber} is locked: unlock it in Itinerary to add stops.`
-                            )
-                          : tx(
-                              `G${currentScheduledDay} è bloccato: sbloccalo in Itinerario per spostare questa tappa.`,
-                              `D${currentScheduledDay} is locked: unlock it in Itinerary to move this stop.`
-                            )}
-                      </p>
-                    )}
-
-                    {isConfirmOpen && pendingMoveConfirm && (
-                      <div className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-950 space-y-2">
-                        <div className="flex items-start gap-1.5 leading-snug">
-                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                          <span>
-                            {tx(
-                              `Questo luogo è già nel G${pendingMoveConfirm.fromDayNumber}. Vuoi spostarlo nel G${pendingMoveConfirm.toDayNumber} ottimizzando automaticamente entrambi i giorni?`,
-                              `This place is already on D${pendingMoveConfirm.fromDayNumber}. Move it to D${pendingMoveConfirm.toDayNumber} and auto-optimize both days?`
-                            )}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onAddOrMovePlaceToDay(
-                                selectedPlace,
-                                pendingMoveConfirm.toDayNumber
-                              );
-                              setPendingMoveConfirm(null);
-                            }}
-                            className="flex-1 py-1 px-2 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer transition-colors"
-                          >
-                            {tx('Conferma e ottimizza', 'Confirm & optimize')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPendingMoveConfirm(null)}
-                            className="py-1 px-2 rounded-md bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-semibold cursor-pointer transition-colors"
-                          >
-                            {tx('Annulla', 'Cancel')}
-                          </button>
-                        </div>
-                      </div>
-                    )}
+                      );
+                    })()}
                   </div>
-                );
-              })()}
-
-            {/* Set as Global Stay Base shortcut (updates Itinerary global base & preserves per-day overrides) */}
-            {onSetPlaceAsGlobalBase && !selectedPlace.needsGeocoding && (() => {
-              const isCurrentBase = isPlaceMatchingAnchor(selectedPlace, globalBaseLocation);
-              return (
-                <div className="mt-2 flex items-center justify-between gap-2">
-                  <span className="text-[10px] font-semibold text-slate-500">
-                    {tx('Soggiorno:', 'Stay base:')}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClosePlace();
-                      onSetPlaceAsGlobalBase(selectedPlace);
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-md border cursor-pointer transition-colors ${
-                      isCurrentBase
-                        ? 'bg-slate-900 text-white border-slate-900 hover:bg-slate-800'
-                        : 'bg-white text-slate-800 border-slate-300 hover:border-cyan-500 hover:bg-cyan-50/70 hover:text-cyan-900'
-                    }`}
-                    title={
-                      isCurrentBase
-                        ? tx(
-                            'È già la Base globale del soggiorno — clicca per aprire Itinerario',
-                            'Already the global Stay Base — click to open Itinerary'
-                          )
-                        : tx(
-                            'Imposta come Base del soggiorno globale in Itinerario (mantiene le eccezioni dei singoli giorni)',
-                            'Set as global Stay Base in Itinerary (keeps per-day overrides)'
-                          )
-                    }
-                  >
-                    <Home className="w-3 h-3 shrink-0" />
-                    <span>
-                      {isCurrentBase
-                        ? tx('Base globale attiva', 'Active global base')
-                        : tx('Imposta come Base', 'Set as Stay Base')}
-                    </span>
-                  </button>
                 </div>
-              );
-            })()}
 
-            {/* Inline 2-step Must-see Optimize & Jump-to-Itinerary Panel (same popup, zero clutter) */}
+                {/* Row 3: Add / Move to Itinerary Day */}
+                {itineraries.length > 0 &&
+                  onAddOrMovePlaceToDay &&
+                  !selectedPlace.needsGeocoding &&
+                  (() => {
+                    const targetDayObj =
+                      (typeof activeDayFilter === 'number'
+                        ? itineraries.find((d) => d.dayNumber === activeDayFilter)
+                        : itineraries.find((d) => d.dayNumber === selectedTargetDayNum)) ||
+                      itineraries[0];
+                    if (!targetDayObj) return null;
+
+                    const currentScheduledMeta = allDaysItineraryDict[selectedPlace.id];
+                    const currentScheduledDay = currentScheduledMeta?.dayNumber ?? null;
+                    if (currentScheduledDay === targetDayObj.dayNumber) return null;
+
+                    const sourceDayObj =
+                      currentScheduledDay !== null
+                        ? itineraries.find((d) => d.dayNumber === currentScheduledDay) || null
+                        : null;
+                    const targetLocked = isDayDateLocked(lockedDayDates, targetDayObj.dateIso);
+                    const sourceLocked = sourceDayObj
+                      ? isDayDateLocked(lockedDayDates, sourceDayObj.dateIso)
+                      : false;
+                    const existingFixed = findFixedStopByPlaceId(fixedStops, selectedPlace.id);
+                    const isMovingAcrossDays = currentScheduledDay !== null;
+                    const blockedByFixed = Boolean(isMovingAcrossDays && existingFixed);
+                    const blockedByLock = targetLocked || sourceLocked;
+                    const isConfirmOpen =
+                      pendingMoveConfirm &&
+                      pendingMoveConfirm.placeId === selectedPlace.id &&
+                      pendingMoveConfirm.toDayNumber === targetDayObj.dayNumber;
+
+                    return (
+                      <div className="space-y-1.5 pt-1 border-t border-slate-100">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-[11px] font-semibold text-slate-500">
+                            {tx('Itinerario', 'Itinerary')}
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {activeDayFilter === 'all' && itineraries.length > 1 && (
+                              <select
+                                value={targetDayObj.dayNumber}
+                                onChange={(e) => setSelectedTargetDayNum(Number(e.target.value))}
+                                aria-label={tx('Giorno destinazione', 'Target day')}
+                                className="px-1.5 py-0.5 rounded-md border border-slate-300 bg-white text-[11px] font-bold text-slate-800"
+                              >
+                                {itineraries.map((d) => {
+                                  const locked = isDayDateLocked(lockedDayDates, d.dateIso);
+                                  return (
+                                    <option key={d.dayNumber} value={d.dayNumber}>
+                                      {tx(`G${d.dayNumber}`, `D${d.dayNumber}`)}
+                                      {locked ? ' 🔒' : ''}
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                            )}
+                            <button
+                              type="button"
+                              disabled={blockedByFixed || blockedByLock}
+                              onClick={() => {
+                                if (isMovingAcrossDays && currentScheduledDay !== null) {
+                                  setPendingMoveConfirm({
+                                    placeId: selectedPlace.id,
+                                    fromDayNumber: currentScheduledDay,
+                                    toDayNumber: targetDayObj.dayNumber,
+                                  });
+                                } else {
+                                  onAddOrMovePlaceToDay(selectedPlace, targetDayObj.dayNumber);
+                                }
+                              }}
+                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-bold rounded-md border transition-colors whitespace-nowrap ${
+                                blockedByFixed || blockedByLock
+                                  ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                                  : isMovingAcrossDays
+                                  ? 'bg-amber-600 text-white border-amber-600 hover:bg-amber-700 cursor-pointer'
+                                  : 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700 cursor-pointer'
+                              }`}
+                            >
+                              {isMovingAcrossDays ? (
+                                <ArrowLeftRight className="w-3 h-3 shrink-0" />
+                              ) : (
+                                <CalendarPlus className="w-3 h-3 shrink-0" />
+                              )}
+                              <span>
+                                {isMovingAcrossDays
+                                  ? tx(
+                                      `Sposta in G${targetDayObj.dayNumber}`,
+                                      `Move to D${targetDayObj.dayNumber}`
+                                    )
+                                  : tx(
+                                      `Aggiungi al G${targetDayObj.dayNumber}`,
+                                      `Add to D${targetDayObj.dayNumber}`
+                                    )}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {blockedByFixed && (
+                          <p className="text-[10px] text-indigo-800 bg-indigo-50 border border-indigo-200 rounded px-2 py-1 leading-snug">
+                            {tx(
+                              `Tappa fissata nel G${currentScheduledDay}: usa Fissa per cambiare giorno.`,
+                              `Locked on D${currentScheduledDay}: use Lock to move it.`
+                            )}
+                          </p>
+                        )}
+
+                        {!blockedByFixed && blockedByLock && (
+                          <p className="text-[10px] text-amber-900 bg-amber-50 border border-amber-200 rounded px-2 py-1 leading-snug">
+                            {targetLocked && sourceLocked
+                              ? tx(
+                                  `G${currentScheduledDay} e G${targetDayObj.dayNumber} sono bloccati.`,
+                                  `D${currentScheduledDay} and D${targetDayObj.dayNumber} are locked.`
+                                )
+                              : targetLocked
+                              ? tx(
+                                  `G${targetDayObj.dayNumber} è bloccato in Itinerario.`,
+                                  `D${targetDayObj.dayNumber} is locked in Itinerary.`
+                                )
+                              : tx(
+                                  `G${currentScheduledDay} è bloccato in Itinerario.`,
+                                  `D${currentScheduledDay} is locked in Itinerary.`
+                                )}
+                          </p>
+                        )}
+
+                        {isConfirmOpen && pendingMoveConfirm && (
+                          <div className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-950 space-y-1.5">
+                            <div className="flex items-start gap-1.5 leading-snug">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                              <span>
+                                {tx(
+                                  `Già nel G${pendingMoveConfirm.fromDayNumber}. Spostare nel G${pendingMoveConfirm.toDayNumber} e ottimizzare entrambi i giorni?`,
+                                  `Already on D${pendingMoveConfirm.fromDayNumber}. Move to D${pendingMoveConfirm.toDayNumber} and optimize both days?`
+                                )}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onAddOrMovePlaceToDay(
+                                    selectedPlace,
+                                    pendingMoveConfirm.toDayNumber
+                                  );
+                                  setPendingMoveConfirm(null);
+                                }}
+                                className="flex-1 py-1 px-2 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer transition-colors"
+                              >
+                                {tx('Conferma e ottimizza', 'Confirm & optimize')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPendingMoveConfirm(null)}
+                                className="py-1 px-2 rounded-md bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-semibold cursor-pointer transition-colors"
+                              >
+                                {tx('Annulla', 'Cancel')}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                {/* Row 4: Stay Base shortcut */}
+                {onSetPlaceAsGlobalBase && !selectedPlace.needsGeocoding && (() => {
+                  const isCurrentBase = isPlaceMatchingAnchor(selectedPlace, globalBaseLocation);
+                  return (
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        {tx('Soggiorno', 'Stay base')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClosePlace();
+                          onSetPlaceAsGlobalBase(selectedPlace);
+                        }}
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-semibold rounded-md border cursor-pointer transition-colors whitespace-nowrap ${
+                          isCurrentBase
+                            ? 'bg-slate-900 text-white border-slate-900 hover:bg-slate-800'
+                            : 'bg-white text-slate-800 border-slate-300 hover:border-cyan-500 hover:bg-cyan-50/70 hover:text-cyan-900'
+                        }`}
+                      >
+                        <Home className="w-3 h-3 shrink-0" />
+                        <span>
+                          {isCurrentBase
+                            ? tx('Base globale attiva', 'Active global base')
+                            : tx('Imposta come Base', 'Set as Stay Base')}
+                        </span>
+                      </button>
+                    </div>
+                  );
+                })()}
+              </div>
+            </div>
+
+            {/* Inline 2-step Must-see Optimize Banner (full-width compact strip at bottom) */}
             {inlineMustSeeState && inlineMustSeeState.placeId === selectedPlace.id && (
-              <div className="mt-2.5 rounded-lg border border-emerald-200 bg-emerald-50/90 p-2 text-[11px] text-emerald-950 space-y-2">
+              <div className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50/90 px-2.5 py-1.5 text-[11px] text-emerald-950 flex flex-wrap items-center justify-between gap-2">
                 {inlineMustSeeState.step === 'ask_optimize' ? (
                   <>
-                    <div className="flex items-start gap-1.5 font-semibold leading-snug">
-                      <Sparkles className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                    <div className="flex items-center gap-1.5 font-semibold">
+                      <Sparkles className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                       <span>
                         {tx(
-                          "Segnato come Must-see. Vuoi ottimizzare l'itinerario subito?",
-                          'Marked as Must-see. Do you want to optimize the itinerary now?'
+                          "Segnato Must-see. Ottimizzare l'itinerario subito?",
+                          'Marked Must-see. Optimize the itinerary now?'
                         )}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
                         onClick={() => onConfirmInlineMustSeeOptimize(selectedPlace.id)}
-                        className="flex-1 py-1 px-2 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer transition-colors"
+                        className="py-0.5 px-2.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer transition-colors"
                       >
                         {tx('Ottimizza subito', 'Optimize now')}
                       </button>
                       <button
                         type="button"
                         onClick={onDismissInlineMustSee}
-                        className="py-1 px-2 rounded-md bg-white hover:bg-emerald-100/60 text-emerald-900 border border-emerald-200 font-semibold cursor-pointer transition-colors"
+                        className="py-0.5 px-2 rounded-md bg-white hover:bg-emerald-100/60 text-emerald-900 border border-emerald-200 font-semibold cursor-pointer transition-colors"
                       >
                         {tx('Più tardi', 'Later')}
                       </button>
@@ -1240,28 +1256,20 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
                   </>
                 ) : inlineMustSeeState.placed ? (
                   <>
-                    <div className="flex items-start gap-1.5 leading-snug">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                      <div>
-                        <p className="font-bold text-emerald-950">
-                          {tx(
-                            `Inserito nel Giorno ${inlineMustSeeState.placed.dayNumber} · Tappa #${inlineMustSeeState.placed.displaySightNumber}`,
-                            `Placed in Day ${inlineMustSeeState.placed.dayNumber} · Stop #${inlineMustSeeState.placed.displaySightNumber}`
-                          )}{' '}
-                          <span className="font-mono tabular-nums font-semibold">
-                            ({inlineMustSeeState.placed.arrivalTime}–
-                            {inlineMustSeeState.placed.departureTime})
-                          </span>
-                        </p>
-                        <p className="text-[10px] text-emerald-800 mt-0.5">
-                          {tx(
-                            "Vuoi vederlo subito nella pagina Itinerario?",
-                            'Jump directly to this stop in the Itinerary?'
-                          )}
-                        </p>
-                      </div>
-                    </div>
                     <div className="flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span className="font-bold text-emerald-950">
+                        {tx(
+                          `Inserito G${inlineMustSeeState.placed.dayNumber} · #${inlineMustSeeState.placed.displaySightNumber}`,
+                          `Placed D${inlineMustSeeState.placed.dayNumber} · #${inlineMustSeeState.placed.displaySightNumber}`
+                        )}{' '}
+                        <span className="font-mono tabular-nums font-semibold">
+                          ({inlineMustSeeState.placed.arrivalTime}–
+                          {inlineMustSeeState.placed.departureTime})
+                        </span>
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
                         onClick={() => {
@@ -1269,7 +1277,7 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
                           onDismissInlineMustSee();
                           onJumpToItineraryStop(targetDay, selectedPlace.id);
                         }}
-                        className="flex-1 py-1 px-2 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                        className="py-0.5 px-2.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
                       >
                         <span>{tx('Vai alla tappa', 'Go to stop')}</span>
                         <ArrowRight className="w-3 h-3" />
@@ -1277,21 +1285,18 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
                       <button
                         type="button"
                         onClick={onDismissInlineMustSee}
-                        className="py-1 px-2 rounded-md bg-white hover:bg-emerald-100/60 text-emerald-900 border border-emerald-200 font-semibold cursor-pointer transition-colors"
+                        className="py-0.5 px-2 rounded-md bg-white hover:bg-emerald-100/60 text-emerald-900 border border-emerald-200 font-semibold cursor-pointer transition-colors"
                       >
                         {tx('Resta qui', 'Stay here')}
                       </button>
                     </div>
                   </>
                 ) : (
-                  <div className="space-y-1.5 text-amber-950">
-                    <div className="flex items-start gap-1.5 leading-snug">
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                  <>
+                    <div className="flex items-center gap-1.5 text-amber-950">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                       <span>
-                        {tx(
-                          "Itinerario ricalcolato, ma questo luogo non è stato inserito:",
-                          'Itinerary recalculated, but this place could not be scheduled:'
-                        )}{' '}
+                        {tx('Non inserito:', 'Not scheduled:')}{' '}
                         <strong>
                           {inlineMustSeeState.warningReason
                             ? localizeMustSeeWarningReason(inlineMustSeeState.warningReason, lang)
@@ -1305,44 +1310,17 @@ export const MapInfoWindows: React.FC<MapInfoWindowsProps> = ({
                     <button
                       type="button"
                       onClick={onDismissInlineMustSee}
-                      className="py-1 px-2.5 rounded-md bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-semibold cursor-pointer"
+                      className="py-0.5 px-2 rounded-md bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-semibold cursor-pointer shrink-0"
                     >
-                      {tx('Ho capito', 'Got it')}
+                      {tx('Ok', 'Ok')}
                     </button>
-                  </div>
+                  </>
                 )}
               </div>
             )}
-
-            <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
-              {selectedPlace.websiteUrl && (
-                <a
-                  href={selectedPlace.websiteUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-900"
-                >
-                  <Globe className="w-3 h-3" />
-                  <span>{tx('Sito ufficiale', 'Official website')}</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-              )}
-              {selectedPlace.googleMapsUrl && (
-                <a
-                  href={selectedPlace.googleMapsUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-800 ml-auto"
-                >
-                  <span>{tx('Apri Maps', 'Open Maps')}</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-              )}
-            </div>
           </div>
         </InfoWindow>
       )}
     </>
   );
 };
-

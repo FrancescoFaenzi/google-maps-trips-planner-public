@@ -12,27 +12,35 @@ import {
   X,
   Download,
   Printer,
+  Sliders,
 } from 'lucide-react';
 import {
   DailyAnchorsConfig,
+  DailyPaceConfig,
   DayItinerary,
   GroupMember,
   HybridTransportOption,
   MapListSource,
   SavedPlace,
-  TravelDiscoveryMode,
   TripConfig,
 } from '../../types/trip';
 import { ResolvedDailyAnchors } from '../../utils/anchors';
 import {
+  DEFAULT_DAILY_PACE_CONFIG,
   GroupDerivedProfile,
   PACE_PRESETS,
   deriveTravelModeFromOptions,
 } from '../../utils/tripOptimizer';
+import { getMealWindowAvailability } from '../../utils/timeWindow';
 import { downloadFile, generateICSFile } from '../../utils/calendarExport';
 import { TimeWindowControl } from '../TimeWindowControl';
 import { FlexibleRoutingSelector } from './FlexibleRoutingSelector';
 import { AnchorSlotTarget, DailyAnchorsPanel } from '../DailyAnchorsPanel';
+import { CollapsibleCriteriaSection } from './CollapsibleCriteriaSection';
+import {
+  CategoryCountersAndMealsGrid,
+  formatCategoriesAndMealsSummary,
+} from './CategoryCountersAndMealsGrid';
 import { localizePresetLabel } from './plannerHelpers';
 import { localizeGroupSummaryText, useLanguage } from '../../i18n/LanguageContext';
 import type {
@@ -110,6 +118,29 @@ export const GlobalTripCriteriaCard: React.FC<GlobalTripCriteriaCardProps> = ({
   onVerifyBookingPlaces,
 }) => {
   const { lang, tx } = useLanguage();
+  const globalPaceConfig: DailyPaceConfig = config.dailyPaceConfig || DEFAULT_DAILY_PACE_CONFIG;
+  const globalMealAvailability = getMealWindowAvailability(config.startTime, config.endTime);
+  const globalMeals = {
+    includeBreakfastWindow: config.includeBreakfastWindow !== false,
+    includeLunchWindow: config.includeLunchWindow !== false,
+    includeAperitivoWindow: config.includeAperitivoWindow !== false,
+    includeDinnerWindow: config.includeDinnerWindow !== false,
+  };
+
+  const handleChangeGlobalCategory = (
+    key: keyof DailyPaceConfig,
+    delta: number,
+    maxVal: number
+  ) => {
+    const nextVal = Math.max(0, Math.min(maxVal, globalPaceConfig[key] + delta));
+    onUpdateConfig({
+      ...config,
+      dailyPaceConfig: {
+        ...globalPaceConfig,
+        [key]: nextVal,
+      },
+    });
+  };
 
   return (
     <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs mb-6">
@@ -372,7 +403,7 @@ export const GlobalTripCriteriaCard: React.FC<GlobalTripCriteriaCardProps> = ({
         )}
       </div>
 
-      {/* Global Flexible Routing Mode (Mix Piedi+Metro + Standalone or Combined Toggles) */}
+      {/* Global Flexible Routing Mode (Standalone or Combined Toggles) */}
       <div className="mt-4 pt-4 border-t border-slate-100">
         <FlexibleRoutingSelector
           label={tx(
@@ -390,6 +421,38 @@ export const GlobalTripCriteriaCard: React.FC<GlobalTripCriteriaCardProps> = ({
         />
       </div>
 
+      {/* Global Category Counters & Meal Windows (Open by default, inherited by every day) */}
+      <CollapsibleCriteriaSection
+        title={tx(
+          'Categorie di Visita & Fasce Pasti (Globale · ereditato dai giorni)',
+          'Visit Categories & Meal Windows (Global · inherited by days)'
+        )}
+        icon={<Sliders className="w-3.5 h-3.5 text-blue-600" />}
+        summary={formatCategoriesAndMealsSummary(
+          globalPaceConfig,
+          globalMeals,
+          globalMealAvailability,
+          lang
+        )}
+        defaultExpanded={true}
+      >
+        <CategoryCountersAndMealsGrid
+          scopeLabel={tx('Globale', 'Global')}
+          paceConfig={globalPaceConfig}
+          meals={globalMeals}
+          mealAvailability={globalMealAvailability}
+          startTime={config.startTime}
+          endTime={config.endTime}
+          onChangeCategory={handleChangeGlobalCategory}
+          onToggleMeal={(field, checked) =>
+            onUpdateConfig({
+              ...config,
+              [field]: checked,
+            })
+          }
+        />
+      </CollapsibleCriteriaSection>
+
       {/* Global Base / Start / Midday Break / Evening Return Anchors */}
       <DailyAnchorsPanel
         scope="global"
@@ -404,66 +467,29 @@ export const GlobalTripCriteriaCard: React.FC<GlobalTripCriteriaCardProps> = ({
         onOpenLocationPicker={onOpenGlobalAnchorPicker}
       />
 
-      {/* Strategia Liste & Liste incluse */}
-      <div className="mt-4 pt-4 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-            {tx('Strategia Liste:', 'List Strategy:')}
-          </span>
-          {(
-            [
-              {
-                id: 'discover_new',
-                label: tx('Scopri nuovi (Want to go)', 'Discover new (Want to go)'),
-              },
-              {
-                id: 'balanced',
-                label: tx('Bilanciato (Multi-lista)', 'Balanced (Multi-list)'),
-              },
-              { id: 'favorites_first', label: tx('I miei Preferiti', 'My Favorites') },
-            ] as { id: TravelDiscoveryMode; label: string }[]
-          ).map((opt) => {
-            const active = (config.discoveryMode || 'balanced') === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => onUpdateConfig({ ...config, discoveryMode: opt.id })}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-blue-600 text-white border-blue-600'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider mr-1">
-            {tx('Liste incluse:', 'Included lists:')}
-          </span>
-          {lists.map((l) => (
-            <button
-              key={l.id}
-              type="button"
-              onClick={() => onToggleListEnabled(l.id)}
-              className={`px-2 py-1 rounded-md text-[11px] font-semibold border flex items-center gap-1.5 transition-colors cursor-pointer ${
-                l.enabled
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white text-slate-400 border-slate-200 hover:text-slate-600'
-              }`}
-            >
-              <span
-                className="w-2 h-2 rounded-full shrink-0"
-                style={{ backgroundColor: l.color }}
-              />
-              <span>{l.label}</span>
-            </button>
-          ))}
-        </div>
+      {/* Included Lists Filter */}
+      <div className="mt-4 pt-4 border-t border-slate-100 flex items-center gap-2 flex-wrap">
+        <span className="text-xs font-bold text-slate-700 mr-1">
+          {tx('Liste incluse:', 'Included lists:')}
+        </span>
+        {lists.map((l) => (
+          <button
+            key={l.id}
+            type="button"
+            onClick={() => onToggleListEnabled(l.id)}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              l.enabled
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white text-slate-400 border-slate-200 hover:text-slate-600'
+            }`}
+          >
+            <span
+              className="w-2 h-2 rounded-full shrink-0"
+              style={{ backgroundColor: l.color }}
+            />
+            <span>{l.label}</span>
+          </button>
+        ))}
       </div>
 
       {/* Opening Hours & Non-AI Booking Verification Status Strip */}

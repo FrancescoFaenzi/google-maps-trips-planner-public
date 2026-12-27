@@ -134,21 +134,29 @@ export function getPlaceMarkerStyle(place: SavedPlace): { bg: string; icon: Reac
   return { bg: '#059669', icon: <Flag className="w-3 h-3 text-white" /> };
 }
 
+export function getSegmentLegId(seg: RouteVisualSegment): string {
+  return seg.legCacheKey || `${seg.dayNumber}|${seg.fromTitle}|${seg.toTitle}`;
+}
+
 function buildDirectionalArrowIcons(
-  seg: RouteVisualSegment
+  seg: RouteVisualSegment,
+  options?: { isHighlighted?: boolean; isDimmed?: boolean }
 ): google.maps.IconSequence[] {
   if (seg.distanceMeters > 0 && seg.distanceMeters < 35) {
     return [];
   }
 
+  const isHighlighted = Boolean(options?.isHighlighted);
+  const isDimmed = Boolean(options?.isDimmed);
+
   const arrowSymbol: google.maps.Symbol = {
     path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW,
-    scale: seg.visualMode === 'walk' ? 3.2 : 3.6,
+    scale: isHighlighted ? 4.4 : seg.visualMode === 'walk' ? 3.2 : 3.6,
     fillColor: seg.color,
-    fillOpacity: seg.isFallback ? 0.85 : 1,
+    fillOpacity: isDimmed ? 0.25 : seg.isFallback ? 0.85 : 1,
     strokeColor: '#FFFFFF',
-    strokeWeight: 1.6,
-    strokeOpacity: 1,
+    strokeWeight: isHighlighted ? 2 : 1.6,
+    strokeOpacity: isDimmed ? 0.35 : 1,
   };
 
   const offsets =
@@ -166,18 +174,28 @@ function buildDirectionalArrowIcons(
 
 export const RealRoutePolylinesOverlay: React.FC<{
   segments: RouteVisualSegment[];
-  onSelectSegment?: (
+  highlightedLegKey?: string | null;
+  onHighlightSegmentLeg?: (seg: RouteVisualSegment) => void;
+  onOpenSegmentPopup?: (
     seg: RouteVisualSegment,
     clickPos: { lat: number; lng: number }
   ) => void;
   disableClicks?: boolean;
-}> = ({ segments, onSelectSegment, disableClicks = false }) => {
+}> = ({
+  segments,
+  highlightedLegKey = null,
+  onHighlightSegmentLeg,
+  onOpenSegmentPopup,
+  disableClicks = false,
+}) => {
   const map = useMap();
   const polylinesRef = useRef<google.maps.Polyline[]>([]);
-  const onSelectSegmentRef = useRef(onSelectSegment);
+  const onHighlightRef = useRef(onHighlightSegmentLeg);
+  const onOpenPopupRef = useRef(onOpenSegmentPopup);
   useEffect(() => {
-    onSelectSegmentRef.current = onSelectSegment;
-  }, [onSelectSegment]);
+    onHighlightRef.current = onHighlightSegmentLeg;
+    onOpenPopupRef.current = onOpenSegmentPopup;
+  }, [onHighlightSegmentLeg, onOpenSegmentPopup]);
 
   useEffect(() => {
     polylinesRef.current.forEach((p) => p.setMap(null));
@@ -190,25 +208,59 @@ export const RealRoutePolylinesOverlay: React.FC<{
     const created: google.maps.Polyline[] = [];
     const listeners: google.maps.MapsEventListener[] = [];
 
+    const hasHighlight = Boolean(highlightedLegKey);
+
     for (const seg of segments) {
       if (seg.path.length < 2) continue;
 
-      const arrowIcons = buildDirectionalArrowIcons(seg);
+      const segLegKey = getSegmentLegId(seg);
+      const isHighlighted = hasHighlight && segLegKey === highlightedLegKey;
+      const isDimmed = hasHighlight && !isHighlighted;
+      const zBoost = isHighlighted ? 30 : isDimmed ? -8 : 0;
+
+      const arrowIcons = buildDirectionalArrowIcons(seg, { isHighlighted, isDimmed });
+
+      if (isHighlighted) {
+        // Luminous outer emphasis glow behind the highlighted leg
+        const glowLine = new google.maps.Polyline({
+          path: seg.path,
+          geodesic: seg.isGeodesic,
+          strokeColor: '#1D4ED8',
+          strokeOpacity: 0.28,
+          strokeWeight: 14,
+          clickable: false,
+          zIndex: 17 + zBoost,
+          map,
+        });
+        created.push(glowLine);
+      }
 
       if (seg.isDashed) {
         const haloDash: google.maps.Symbol = {
           path: seg.visualMode === 'walk' ? 'M 0,-1.5 0,1.5' : 'M 0,-2 0,2',
-          strokeOpacity: 0.9,
-          strokeWeight: seg.visualMode === 'walk' ? 6.5 : 5,
+          strokeOpacity: isDimmed ? 0.35 : 0.95,
+          strokeWeight: isHighlighted
+            ? seg.visualMode === 'walk'
+              ? 8.5
+              : 7
+            : seg.visualMode === 'walk'
+            ? 6.5
+            : 5,
           strokeColor: '#FFFFFF',
-          scale: 2.3,
+          scale: isHighlighted ? 2.5 : 2.3,
         };
         const dashSymbol: google.maps.Symbol = {
           path: seg.visualMode === 'walk' ? 'M 0,-1.5 0,1.5' : 'M 0,-2 0,2',
-          strokeOpacity: seg.isFallback ? 0.72 : 0.98,
-          strokeWeight: seg.visualMode === 'walk' ? 4 : 3.2,
+          strokeOpacity: isDimmed ? 0.26 : seg.isFallback ? 0.78 : 1,
+          strokeWeight: isHighlighted
+            ? seg.visualMode === 'walk'
+              ? 5.5
+              : 4.8
+            : seg.visualMode === 'walk'
+            ? 4
+            : 3.2,
           strokeColor: seg.color,
-          scale: 2.3,
+          scale: isHighlighted ? 2.5 : 2.3,
         };
         const repeatGap = seg.visualMode === 'walk' ? '16px' : '22px';
         const haloLine = new google.maps.Polyline({
@@ -217,7 +269,7 @@ export const RealRoutePolylinesOverlay: React.FC<{
           strokeOpacity: 0,
           icons: [{ icon: haloDash, offset: '0', repeat: repeatGap }],
           clickable: false,
-          zIndex: 19,
+          zIndex: 19 + zBoost,
           map,
         });
         const line = new google.maps.Polyline({
@@ -226,7 +278,7 @@ export const RealRoutePolylinesOverlay: React.FC<{
           strokeOpacity: 0,
           icons: [{ icon: dashSymbol, offset: '0', repeat: repeatGap }],
           clickable: false,
-          zIndex: 20,
+          zIndex: 20 + zBoost,
           map,
         });
         created.push(haloLine, line);
@@ -238,7 +290,7 @@ export const RealRoutePolylinesOverlay: React.FC<{
             strokeOpacity: 0,
             icons: arrowIcons,
             clickable: false,
-            zIndex: 23,
+            zIndex: 23 + zBoost,
             map,
           });
           created.push(arrowLine);
@@ -248,20 +300,20 @@ export const RealRoutePolylinesOverlay: React.FC<{
           path: seg.path,
           geodesic: seg.isGeodesic,
           strokeColor: '#FFFFFF',
-          strokeOpacity: 0.9,
-          strokeWeight: 7.5,
+          strokeOpacity: isDimmed ? 0.35 : 0.95,
+          strokeWeight: isHighlighted ? 10 : 7.5,
           clickable: false,
-          zIndex: 24,
+          zIndex: 24 + zBoost,
           map,
         });
         const line = new google.maps.Polyline({
           path: seg.path,
           geodesic: seg.isGeodesic,
           strokeColor: seg.color,
-          strokeOpacity: seg.isFallback ? 0.7 : 0.96,
-          strokeWeight: 4.5,
+          strokeOpacity: isDimmed ? 0.24 : seg.isFallback ? 0.76 : 0.98,
+          strokeWeight: isHighlighted ? 6.5 : 4.5,
           clickable: false,
-          zIndex: 25,
+          zIndex: 25 + zBoost,
           map,
         });
         created.push(halo, line);
@@ -273,33 +325,42 @@ export const RealRoutePolylinesOverlay: React.FC<{
             strokeOpacity: 0,
             icons: arrowIcons,
             clickable: false,
-            zIndex: 27,
+            zIndex: 27 + zBoost,
             map,
           });
           created.push(arrowLine);
         }
       }
 
-      // Generous invisible 16px hit-area polyline so clicking anywhere on the line opens its tooltip
+      // Generous invisible 18px hit-area polyline:
+      // Left-click highlights the entire leg & centers camera; Right-click opens segment popup
       if (!disableClicks) {
         const hitLine = new google.maps.Polyline({
           path: seg.path,
           geodesic: seg.isGeodesic,
           strokeColor: seg.color,
           strokeOpacity: 0.001,
-          strokeWeight: 16,
+          strokeWeight: 18,
           clickable: true,
-          zIndex: 29,
+          zIndex: isHighlighted ? 62 : 29,
           map,
         });
-        const clickListener = hitLine.addListener('click', (e: google.maps.PolyMouseEvent) => {
-          const pos = e.latLng
-            ? { lat: e.latLng.lat(), lng: e.latLng.lng() }
-            : seg.midpoint;
-          onSelectSegmentRef.current?.(seg, pos);
+        const clickListener = hitLine.addListener('click', () => {
+          onHighlightRef.current?.(seg);
         });
+        const rightClickListener = hitLine.addListener(
+          'rightclick',
+          (e: google.maps.PolyMouseEvent) => {
+            e.domEvent?.preventDefault?.();
+            e.domEvent?.stopPropagation?.();
+            const pos = e.latLng
+              ? { lat: e.latLng.lat(), lng: e.latLng.lng() }
+              : seg.midpoint;
+            onOpenPopupRef.current?.(seg, pos);
+          }
+        );
         created.push(hitLine);
-        listeners.push(clickListener);
+        listeners.push(clickListener, rightClickListener);
       }
     }
 
@@ -310,7 +371,7 @@ export const RealRoutePolylinesOverlay: React.FC<{
       created.forEach((p) => p.setMap(null));
       polylinesRef.current = [];
     };
-  }, [map, segments, disableClicks]);
+  }, [map, segments, highlightedLegKey, disableClicks]);
 
   return null;
 };
@@ -607,14 +668,28 @@ export interface MapFocusPlaceRequest {
   nonce: number;
 }
 
+export interface MapFocusPathRequest {
+  points: Array<{ lat: number; lng: number }>;
+  nonce: number;
+}
+
 export const MapCameraController: React.FC<{
   center: { lat: number; lng: number };
   bounds?: BoundingBox;
   savedCamera?: SavedMapCamera | null;
   selectedPlace: SavedPlace | null;
   focusPlaceRequest?: MapFocusPlaceRequest | null;
+  focusPathRequest?: MapFocusPathRequest | null;
   onCameraUpdate: (bounds: BoundingBox | null, zoom: number, center: { lat: number; lng: number }) => void;
-}> = ({ center, bounds, savedCamera, selectedPlace, focusPlaceRequest, onCameraUpdate }) => {
+}> = ({
+  center,
+  bounds,
+  savedCamera,
+  selectedPlace,
+  focusPlaceRequest,
+  focusPathRequest,
+  onCameraUpdate,
+}) => {
   const map = useMap();
   const initialAreaKey = computeMapAreaKey(center, bounds);
   const canRestoreInitialCamera = Boolean(
@@ -626,6 +701,7 @@ export const MapCameraController: React.FC<{
     canRestoreInitialCamera ? selectedPlace?.id ?? null : null
   );
   const lastFocusNonceRef = useRef<number>(0);
+  const lastPathNonceRef = useRef<number>(0);
   const restoredOnceRef = useRef<boolean>(false);
   const selectedPlaceId = selectedPlace?.id ?? null;
   const selectedPlaceLat = selectedPlace?.lat;
@@ -688,6 +764,34 @@ export const MapCameraController: React.FC<{
     map.setCenter(clearedCenter);
     map.setZoom(targetZoom);
   }, [map, focusPlaceRequest]);
+
+  // Smoothly fit & center camera onto a highlighted leg (or single highlighted point)
+  useEffect(() => {
+    if (!map || !focusPathRequest) return;
+    if (focusPathRequest.nonce === lastPathNonceRef.current) return;
+    const pts = focusPathRequest.points.filter(
+      (p) => Number.isFinite(p.lat) && Number.isFinite(p.lng)
+    );
+    if (pts.length === 0 || typeof google === 'undefined' || !google.maps) return;
+    lastPathNonceRef.current = focusPathRequest.nonce;
+
+    if (pts.length === 1) {
+      const targetZoom = Math.max(15, map.getZoom() || 14);
+      map.setCenter(computeToolbarClearedFocusCenter(pts[0].lat, pts[0].lng, targetZoom));
+      map.setZoom(targetZoom);
+      return;
+    }
+
+    const gBounds = new google.maps.LatLngBounds();
+    pts.forEach((p) => gBounds.extend(p));
+    map.fitBounds(gBounds, { top: 100, right: 68, bottom: 72, left: 68 });
+    google.maps.event.addListenerOnce(map, 'idle', () => {
+      const z = map.getZoom();
+      if (typeof z === 'number' && z > 17) {
+        map.setZoom(17);
+      }
+    });
+  }, [map, focusPathRequest]);
 
   useEffect(() => {
     if (!map) return;
@@ -845,28 +949,40 @@ export const MapPoiStyleController: React.FC<{ showMapsPois: boolean }> = ({ sho
 };
 
 /**
- * Handles clicking a native Google Maps POI icon when `showMapsPois` is enabled:
- * intercepts `placeId` and suppresses the raw Google InfoWindow so the user can save
- * the POI directly into their lists.
+ * Handles right-clicking on the map / POIs to open our horizontal Add-to-Saved-Places popup,
+ * and left-clicking on empty map or native POI icons to clear highlights / center without
+ * opening popups or native Google Maps InfoWindows.
  */
 export const MapPoiAndAddPlaceController: React.FC<{
   showMapsPois: boolean;
   blockedByOtherTool: boolean;
+  shouldIgnoreRightClick?: () => boolean;
   onPickPlaceFromMap: (payload: { lat: number; lng: number; googlePlaceId?: string }) => void;
+  onHighlightPoiPoint?: (pt: { lat: number; lng: number }) => void;
+  onLeftClickEmptyMap?: () => void;
 }> = ({
   showMapsPois,
   blockedByOtherTool,
+  shouldIgnoreRightClick,
   onPickPlaceFromMap,
+  onHighlightPoiPoint,
+  onLeftClickEmptyMap,
 }) => {
   const map = useMap();
   const onPickRef = useRef(onPickPlaceFromMap);
+  const onHighlightPoiRef = useRef(onHighlightPoiPoint);
+  const onLeftClickEmptyRef = useRef(onLeftClickEmptyMap);
+  const shouldIgnoreRightClickRef = useRef(shouldIgnoreRightClick);
   useEffect(() => {
     onPickRef.current = onPickPlaceFromMap;
-  }, [onPickPlaceFromMap]);
+    onHighlightPoiRef.current = onHighlightPoiPoint;
+    onLeftClickEmptyRef.current = onLeftClickEmptyMap;
+    shouldIgnoreRightClickRef.current = shouldIgnoreRightClick;
+  }, [onPickPlaceFromMap, onHighlightPoiPoint, onLeftClickEmptyMap, shouldIgnoreRightClick]);
 
   useEffect(() => {
     if (!map || typeof google === 'undefined' || !google.maps) return;
-    if (blockedByOtherTool || !showMapsPois) return;
+    if (blockedByOtherTool) return;
 
     const clickListener = map.addListener(
       'click',
@@ -878,23 +994,55 @@ export const MapPoiAndAddPlaceController: React.FC<{
             : undefined;
 
         if (poiPlaceId) {
-          // Suppress native Google Maps InfoWindow and open our clean Add-to-Saved-Places popup
+          // Suppress native Google Maps InfoWindow; left-click only highlights & centers
           if (typeof iconEvent.stop === 'function') {
             iconEvent.stop();
           }
           if (e.latLng) {
-            onPickRef.current({
+            onHighlightPoiRef.current?.({
               lat: e.latLng.lat(),
               lng: e.latLng.lng(),
-              googlePlaceId: poiPlaceId,
             });
           }
+          return;
+        }
+
+        onLeftClickEmptyRef.current?.();
+      }
+    );
+
+    const rightClickListener = map.addListener(
+      'rightclick',
+      (e: google.maps.MapMouseEvent | google.maps.IconMouseEvent) => {
+        if (shouldIgnoreRightClickRef.current?.()) return;
+        e.domEvent?.preventDefault?.();
+        const iconEvent = e as google.maps.IconMouseEvent;
+        const poiPlaceId =
+          typeof iconEvent.placeId === 'string' && iconEvent.placeId.trim()
+            ? iconEvent.placeId.trim()
+            : undefined;
+
+        if (poiPlaceId && typeof iconEvent.stop === 'function') {
+          iconEvent.stop();
+        }
+        if (e.latLng && (showMapsPois || poiPlaceId)) {
+          onPickRef.current({
+            lat: e.latLng.lat(),
+            lng: e.latLng.lng(),
+            googlePlaceId: poiPlaceId,
+          });
+        } else if (e.latLng) {
+          onPickRef.current({
+            lat: e.latLng.lat(),
+            lng: e.latLng.lng(),
+          });
         }
       }
     );
 
     return () => {
       google.maps.event.removeListener(clickListener);
+      google.maps.event.removeListener(rightClickListener);
     };
   }, [map, showMapsPois, blockedByOtherTool]);
 

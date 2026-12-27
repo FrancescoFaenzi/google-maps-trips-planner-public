@@ -1,7 +1,7 @@
 import React from 'react';
 import { Check } from 'lucide-react';
 import { HybridTransportOption } from '../../types/trip';
-import { ALL_HYBRID_OPTIONS, MIX_WALK_METRO_OPTIONS } from '../../utils/tripOptimizer';
+import { ALL_HYBRID_OPTIONS } from '../../utils/tripOptimizer';
 import {
   AppLanguage,
   localizeHybridOptionDesc,
@@ -9,34 +9,29 @@ import {
   useLanguage,
 } from '../../i18n/LanguageContext';
 
-function areSameOptionSets(a: HybridTransportOption[], b: HybridTransportOption[]): boolean {
-  if (a.length !== b.length) return false;
-  const setB = new Set(b);
-  return a.every((x) => setB.has(x));
-}
-
-function summarizeRoutingOptions(options: HybridTransportOption[], lang: AppLanguage): string {
+export function summarizeRoutingOptions(options: HybridTransportOption[], lang: AppLanguage): string {
   const isEn = lang === 'en';
-  if (areSameOptionSets(options, MIX_WALK_METRO_OPTIONS)) {
-    return isEn ? 'Walk + Metro Mix' : 'Mix Piedi + Metro';
-  }
   if (options.length === ALL_HYBRID_OPTIONS.length) {
     return isEn ? 'All modes' : 'Tutti i mezzi';
   }
-  if (options.length === 1) {
-    const found = ALL_HYBRID_OPTIONS.find((o) => o.id === options[0]);
-    if (!found) return isEn ? '1 mode' : '1 mezzo';
-    const lbl = localizeHybridOptionLabel(found.id, found.label, lang);
-    return isEn ? `${lbl} only` : `Solo ${lbl}`;
+  const labels = ALL_HYBRID_OPTIONS.filter((o) => options.includes(o.id)).map((o) =>
+    localizeHybridOptionLabel(o.id, o.label, lang)
+  );
+  if (labels.length === 1) {
+    return isEn ? `${labels[0]} only` : `Solo ${labels[0]}`;
   }
-  return isEn ? `${options.length} active modes` : `${options.length} mezzi attivi`;
+  if (labels.length <= 3) {
+    return labels.join(' + ');
+  }
+  return isEn ? `${labels.length} active modes` : `${labels.length} mezzi attivi`;
 }
 
 export interface FlexibleRoutingSelectorProps {
-  label: string;
+  label?: string;
   selectedOptions: HybridTransportOption[];
   onChange: (nextOptions: HybridTransportOption[]) => void;
   compact?: boolean;
+  hideHeader?: boolean;
 }
 
 export const FlexibleRoutingSelector: React.FC<FlexibleRoutingSelectorProps> = ({
@@ -44,9 +39,9 @@ export const FlexibleRoutingSelector: React.FC<FlexibleRoutingSelectorProps> = (
   selectedOptions,
   onChange,
   compact = false,
+  hideHeader = false,
 }) => {
   const { lang, tx } = useLanguage();
-  const isMixWalkMetro = areSameOptionSets(selectedOptions, MIX_WALK_METRO_OPTIONS);
   const isAll = selectedOptions.length === ALL_HYBRID_OPTIONS.length;
 
   const toggleOption = (id: HybridTransportOption) => {
@@ -61,48 +56,35 @@ export const FlexibleRoutingSelector: React.FC<FlexibleRoutingSelectorProps> = (
 
   return (
     <div>
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-[11px] font-bold text-slate-600 uppercase tracking-wider">
-            {label}
-          </span>
-          <span className="text-[10px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded">
-            {summarizeRoutingOptions(selectedOptions, lang)}
-          </span>
-        </div>
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <button
-            type="button"
-            onClick={() => onChange([...MIX_WALK_METRO_OPTIONS])}
-            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
-              isMixWalkMetro
-                ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
-                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-            }`}
-            title={tx(
-              'Preset consigliato urbano: passeggiate brevi a piedi e tratte più lunghe in Metro/Bus',
-              'Recommended urban preset: short walks and longer legs by Metro/Bus'
+      {!hideHeader && (
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {label && (
+              <span className="text-xs font-bold text-slate-700">{label}</span>
             )}
-          >
-            🚶🚇 {tx('Mix Piedi + Metro', 'Walk + Metro Mix')}
-          </button>
-          <button
-            type="button"
-            onClick={() => onChange(ALL_HYBRID_OPTIONS.map((o) => o.id))}
-            className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
-              isAll
-                ? 'bg-slate-900 text-white border-slate-900'
-                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-            }`}
-            title={tx(
-              'Attiva tutte le opzioni di trasporto contemporaneamente',
-              'Enable all transport options at once'
-            )}
-          >
-            {tx('Tutti', 'All')}
-          </button>
+            <span className="text-xs font-semibold text-blue-700">
+              · {summarizeRoutingOptions(selectedOptions, lang)}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => onChange(ALL_HYBRID_OPTIONS.map((o) => o.id))}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                isAll
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+              title={tx(
+                'Attiva tutte le opzioni di trasporto contemporaneamente',
+                'Enable all transport options at once'
+              )}
+            >
+              {tx('Tutti', 'All')}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       <div
         className={
@@ -120,6 +102,7 @@ export const FlexibleRoutingSelector: React.FC<FlexibleRoutingSelectorProps> = (
             <button
               key={opt.id}
               type="button"
+              aria-pressed={isChecked}
               onClick={() => toggleOption(opt.id)}
               title={
                 isLastActive
@@ -134,14 +117,14 @@ export const FlexibleRoutingSelector: React.FC<FlexibleRoutingSelectorProps> = (
               }
               className={
                 compact
-                  ? `px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  ? `px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                       isChecked
-                        ? 'bg-blue-50 border-blue-400 text-blue-900 shadow-2xs'
-                        : 'bg-white border-slate-200 text-slate-400 hover:text-slate-600 hover:border-slate-300'
+                        ? 'bg-blue-600 border-blue-600 text-white shadow-2xs'
+                        : 'bg-white border-slate-200 text-slate-500 hover:text-slate-700 hover:border-slate-300'
                     }`
                   : `p-2 rounded-xl border text-xs text-left cursor-pointer transition-all flex items-center justify-between gap-1.5 ${
                       isChecked
-                        ? 'bg-blue-50/80 border-blue-400 text-blue-900 shadow-2xs'
+                        ? 'bg-blue-50/90 border-blue-500 text-blue-950 shadow-2xs'
                         : 'bg-white border-slate-200 text-slate-400 hover:border-slate-300 hover:text-slate-600'
                     }`
               }
@@ -164,6 +147,24 @@ export const FlexibleRoutingSelector: React.FC<FlexibleRoutingSelectorProps> = (
             </button>
           );
         })}
+
+        {hideHeader && (
+          <button
+            type="button"
+            onClick={() => onChange(ALL_HYBRID_OPTIONS.map((o) => o.id))}
+            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+              isAll
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+            }`}
+            title={tx(
+              'Attiva tutte le opzioni di trasporto contemporaneamente',
+              'Enable all transport options at once'
+            )}
+          >
+            {tx('Tutti', 'All')}
+          </button>
+        )}
       </div>
     </div>
   );
